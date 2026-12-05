@@ -4,12 +4,17 @@ local function usage()
   mako tools/reset-db-secrets.lua
 
 The script prepares a FuguHub SQLite database for another computer:
-  - removes the device-bound FuguHub user database;
-  - removes the device-bound FuguHub MCP bearer token;
-  - removes a device-bound SMTP password and disables the mailer when present.
+  - removes the protected FuguHub user database;
+  - removes the protected FuguHub MCP bearer token;
+  - removes a protected SMTP password and disables the mailer when present.
 
 The CMS returns to administrator bootstrap mode. Content and non-secret
-configuration are preserved.
+configuration are preserved. Secret storage is changed to portable mode so
+new credentials can move with the database and its .secrets.key file.
+
+Portable installations normally move the database and matching .secrets.key
+file together and do not need this script. Use it when the current key or
+device is unavailable, or when the saved secrets should be discarded.
 
 Stop every Mako process using the database before running this script. The
 script creates <database-file>.before-secret-reset-<timestamp>.bak before
@@ -128,6 +133,8 @@ local function run()
    transactionOpen = true
 
    execute("DELETE FROM options WHERE key='mcp_token_encrypted'")
+   execute("INSERT OR REPLACE INTO options(key,value) " ..
+      "VALUES('secret_storage_mode','portable')")
 
    if hadSmtpPassword then
       execute("DELETE FROM mailer_smtp_secret WHERE singleton=1")
@@ -148,6 +155,10 @@ VALUES('offline-migration','identity.reset','*','{}',%d)
 
    if rowCount("options", "key='mcp_token_encrypted'") ~= 0 then
       error("Verification failed: the MCP token row still exists", 0)
+   end
+   if firstValue("SELECT value FROM options " ..
+      "WHERE key='secret_storage_mode'") ~= "portable" then
+      error("Verification failed: secret storage is not portable", 0)
    end
    if hadSmtpPassword and rowCount("mailer_smtp_secret", "singleton=1") ~= 0 then
       error("Verification failed: the SMTP password row still exists", 0)
@@ -173,6 +184,7 @@ VALUES('offline-migration','identity.reset','*','{}',%d)
    print("MCP token removed: " .. (hadMcpToken and "yes" or "not configured"))
    print("SMTP password removed: " .. (hadSmtpPassword and "yes" or "not configured"))
    print("Identity users removed: " .. identityUsers)
+   print("Secret storage mode: portable")
    print("Create a new administrator and MCP token on the next start with:")
    print("  mako -credentials username:password -token new-private-token")
    print("Protect or remove the backup after the migration is verified; it still contains the old secrets.")

@@ -260,6 +260,12 @@ local function renderArchive(_ENV, app, path, title, posts, category)
 end
 
 function M.renderContentPath(_ENV, app, path, routeName, statusCode)
+   local redir = content.redirectByPath(app, path)
+   if redir then
+      _ENV.response:sendredirect(app.url(redir.to_path),
+         tonumber(redir.status_code) == 301)
+      return true
+   end
    local row = content.byPath(app, path)
    if not row then
       return false

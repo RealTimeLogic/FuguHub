@@ -22,10 +22,10 @@ local values, esc = model.values, admin.html
       <label class='check-row'><input id='setting-smq' type='checkbox' name='smq_enabled' value='1'<?lsp if values.smqEnabled then ?> checked<?lsp end ?><?lsp if not values.htmxEnabled then ?> disabled<?lsp end ?>>
          <span><strong>Enable live application updates (SMQ)</strong><span class='muted'>For applications such as live dashboards or chat. Requires HTMX and application code that uses SMQ.</span></span></label>
       <div class='form-grid' style='margin-top:16px'><div class='field'>
-         <label for='field-not_found_path'>Page for missing URLs</label><input id='field-not_found_path' name='not_found_path' value='<?lsp= esc(values.notFoundPath) ?>' placeholder='/404/' required>
+         <label for='field-not_found_path'>Page or redirect for missing URLs</label><input id='field-not_found_path' name='not_found_path' value='<?lsp= esc(values.notFoundPath) ?>' placeholder='/404/' required>
       </div></div>
       <label class='check-row'><input type='checkbox' name='not_found_enabled' value='1'<?lsp if values.notFoundEnabled then ?> checked<?lsp end ?>>
-         <span><strong>Show a custom page for missing URLs</strong><span class='muted'>Use the CMS page above when a requested address does not exist. Edit that page in Content. Browsers and search engines still receive a 404 status.</span></span></label>
+         <span><strong>Handle missing URLs</strong><span class='muted'>Use the CMS page or redirect at the path above when a requested address does not exist. Pages return 404; redirects keep their configured 301 or 302 status.</span></span></label>
       <div class='actions'><button type='submit'>Save Settings</button></div>
    </form>
 </div></section>

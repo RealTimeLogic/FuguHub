@@ -19,10 +19,11 @@ trace("STARTING",app.dbName)
 local rootIo = ba.openio("home") or io
 app.homeIo = rootIo
 
-if not app.wfsConfig then
-   local config = require "loadconf" or {}
-   app.wfsConfig = config.wfs
-end
+local config = require "loadconf" or {}
+if not app.wfsConfig then app.wfsConfig = config.wfs end
+local fuguhubConfig = type(config.fuguhub) == "table" and config.fuguhub or {}
+app.requestedSecretStorageMode = app.requestedSecretStorageMode or
+   fuguhubConfig.secretStorage
 app.wfsConfig = app.wfsConfig or {
    io = "home",
    path = "/",
@@ -205,6 +206,7 @@ local runtime = appreq "runtime"
 local db = appreq "db"
 local schema = appreq "schema"
 local identityschema = appreq "identityschema"
+local secretstore = appreq "secretstore"
 local identitystore = appreq "identitystore"
 local identityservice = appreq "identity"
 local terms = appreq "terms"
@@ -294,6 +296,10 @@ if normalStartup then
          error("Unsupported CMS database schema after known repairs: " .. tostring(detail), 2)
       end
       identityschema.ensure(app)
+      secretstore.configure(app, {
+         created = not dbExists,
+         mode = app.requestedSecretStorageMode
+      })
       if app.identityProvider then
          app.identity = app.identityProvider
       else

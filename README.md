@@ -90,7 +90,9 @@ scripts replace when rebuilding.
    its default configuration loads `cms.zip` as the root application. The ZIP
    includes a default theme. Copy the generated `themes/` directory as well if
    you want the separately packaged themes. Keep the runtime directory writable
-   so FuguHub can create its `data/` directory and SQLite database.
+   so FuguHub can create its `data/` directory, SQLite database, and portable
+   secret key. Back up the database and its matching `.secrets.key` file
+   together.
 
 4. **Create the administrator on first startup.** From the runtime directory,
    run the following command after replacing both example values with your own

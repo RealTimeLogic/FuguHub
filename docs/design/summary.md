@@ -148,8 +148,10 @@ mutation.
 
 ## Authentication And Multi-Domain Ownership
 
-Core identity profiles, roles, assignments, audit rows, and the device-unique
-TPM-encrypted JSON-user blob live in the CMS SQLite database. Authentication is
+Core identity profiles, roles, assignments, audit rows, and the protected
+JSON-user blob live in the CMS SQLite database. New databases use a separate
+portable key file by default; device-bound TPM protection remains an explicit
+option and the compatibility mode for existing databases. Authentication is
 disabled only while no enabled user has `cms-admin`; otherwise the admin VFS
 uses the native BAS form authenticator and authorizer. Admin LSP fragments also
 require the session marker `session.isCmsAdmin` so authentication performed by

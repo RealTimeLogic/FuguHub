@@ -146,10 +146,14 @@ Current keys:
   `/blog/`.
 - `not_found_enabled`: `1` when the low-priority editable 404 directory is
   installed.
-- `not_found_path`: CMS content path rendered for unmatched URLs, defaulting to
-  `/404/`.
-- `mcp_token_encrypted`: AES-GCM encrypted MCP bearer token. Its key is derived
-  from `ba.tpm.uniquekey`; plaintext is never stored in SQLite.
+- `not_found_path`: CMS content or redirect path used for unmatched URLs,
+  defaulting to `/404/`. Content returns 404; redirects retain their configured
+  301 or 302 status.
+- `secret_storage_mode`: protection mode for identity credentials, the MCP
+  bearer token, and the mailer SMTP password. Accepted values are `portable`,
+  `device-bound`, and `unprotected`.
+- `mcp_token_encrypted`: protected MCP bearer token. Portable and device-bound
+  modes use AES-GCM; plaintext is never stored in those modes.
 
 ### `redirects`
 
@@ -170,7 +174,7 @@ passes the stored value to `response:sendredirect()` as the permanent flag.
 ### Identity tables
 
 The CMS core stores identity profiles, roles, assignments, audit events, and
-the TPM-encrypted authenticator database in the same SQLite file:
+the protected authenticator database in the same SQLite file:
 
 ```sql
 CREATE TABLE IF NOT EXISTS identity_credentials (
@@ -213,11 +217,13 @@ CREATE TABLE IF NOT EXISTS identity_audit (
 ```
 
 `identity_credentials` has at most one row. Its value is a Base64 wrapper around
-the device-unique TPM-encrypted BAS JSON user database, not plaintext JSON. A
-copied credential blob cannot be decrypted on another computer. Profiles and
-roles remain queryable without exposing passwords. The optional Identity
-Access plugin manages these core tables; it does not own a second credential
-store.
+the protected BAS JSON user database. In the default portable mode, the
+AES-GCM key is derived from the separate
+`data/<database-name>.secrets.key` file. Device-bound mode uses
+`ba.tpm.jsonuser(name, false)`. Unprotected development mode stores a reversible
+encoding and must not be used in production. Profiles and roles remain
+queryable without exposing passwords. The optional Identity Access plugin
+manages these core tables; it does not own a second credential store.
 
 ## Indexes
 
@@ -252,15 +258,17 @@ CREATE INDEX IF NOT EXISTS idx_identity_audit_created
   - `not_found_enabled=1`;
   - `not_found_path=/404/`;
   - a published LSP page at `/404/` that links to the mount-safe admin URL.
+  It also selects portable secret storage unless configuration explicitly
+  requests another mode and creates `data/cms.secrets.key` for that mode.
 - If the database exists but required tables or known columns are missing,
   startup loads `dbsetup.lua` to create tables and repair known additive
   columns before creating indexes. It rechecks the complete required schema
   afterward and shows the fatal startup page for unsupported mismatches. It
   does not perform arbitrary destructive migrations.
 - Every runtime SQLite connection explicitly enables `PRAGMA foreign_keys=ON`.
-- Identity writes stage a replacement TPM database, persist it with profile and
-  role changes in one writer-thread transaction, and activate it only after a
-  successful commit.
+- Identity writes stage a replacement protected database, persist it with
+  profile and role changes in one writer-thread transaction, and activate it
+  only after a successful commit.
 - A missing database creates an empty identity store. The final enabled
   `cms-admin` is protected from ordinary deletion, disablement, and demotion;
   only the explicit reset operation returns authentication to bootstrap mode.

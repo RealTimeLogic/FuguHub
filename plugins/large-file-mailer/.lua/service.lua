@@ -178,11 +178,11 @@ function M.start(ctx, identity, files, pluginApp)
    end
 
    function service.encryptPassword(password)
-      return settingsModule.encrypt(tostring(password or ""))
+      return settingsModule.encrypt(ctx, tostring(password or ""))
    end
 
    function service.decryptPassword(encoded)
-      return settingsModule.decrypt(encoded)
+      return settingsModule.decrypt(ctx, encoded)
    end
 
    function service.templates(includeSource)
@@ -720,7 +720,7 @@ ORDER BY r.id,f.id
       }
       if settings.smtpUsername ~= "" then options.user = settings.smtpUsername end
       if settings.encryptedPassword then
-         local password, passwordErr = settingsModule.decrypt(settings.encryptedPassword)
+         local password, passwordErr = settingsModule.decrypt(ctx, settings.encryptedPassword)
          if password == nil then error(passwordErr, 2) end
          options.password = password
       end

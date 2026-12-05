@@ -1,8 +1,8 @@
 local rw = require "rwfile"
 
 local M = {}
--- These are persistence identifiers, not display names. Changing them would
--- make existing TPM-encrypted identity databases unreadable.
+-- This is a persistence identifier, not a display name. Changing it would
+-- make existing encrypted identity databases unreadable.
 local KEY = "makocms-identity"
 local LEGACY_IDENTITY_FILE = "plugins/identity-access/users.encrypted"
 local LEGACY_ADMIN_FILE = "admin-users.encrypted"
@@ -14,8 +14,8 @@ local function execute(conn, sql)
    return result
 end
 
-local function newTju(encrypted)
-   local tju = ba.tpm.jsonuser(KEY, false)
+local function newTju(app, encrypted)
+   local tju = app.secretStore.jsonuser(KEY)
    if encrypted then
       local ok, err = tju.setdb(encrypted)
       if not ok then
@@ -104,9 +104,9 @@ end
 local function migrateLegacy(app)
    local identity = legacyTju(app, LEGACY_IDENTITY_FILE, KEY)
    local standalone = legacyTju(app, LEGACY_ADMIN_FILE, "makocms-admin")
-   if not identity and not standalone then return newTju() end
+   if not identity and not standalone then return newTju(app) end
 
-   local migrated = newTju()
+   local migrated = newTju(app)
    local encrypted
    app.db.writeSync(function(conn)
       if identity then
@@ -166,12 +166,12 @@ local function migrateLegacy(app)
 end
 
 function M.open(app)
-   if not ba.tpm or not ba.tpm.jsonuser then
-      error("Mako TPM user database support is unavailable", 2)
+   if not app.secretStore then
+      error("FuguHub secret storage is unavailable", 2)
    end
 
    local row = readCredentialRow(app)
-   local tju = row and newTju(ba.b64decode(row.encrypted_base64)) or
+   local tju = row and newTju(app, ba.b64decode(row.encrypted_base64)) or
       migrateLegacy(app)
    local store = {}
 
@@ -187,7 +187,7 @@ function M.open(app)
 
    function store.stage(username, user)
       local current = readCredentialRow(app)
-      local replacement = newTju(current and ba.b64decode(
+      local replacement = newTju(app, current and ba.b64decode(
          current.encrypted_base64) or nil)
       local ok, encrypted = pcall(replacement.setuser, username, user)
       if not ok then return nil, tostring(encrypted) end
@@ -213,7 +213,7 @@ function M.open(app)
    end
 
    function store.emptyStage()
-      return { tju = newTju(), encryptedBase64 = nil }
+      return { tju = newTju(app), encryptedBase64 = nil }
    end
 
    return store

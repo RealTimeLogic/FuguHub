@@ -10,37 +10,6 @@ local function optionValue(app)
    return row and row.value or nil
 end
 
-local function encryptionKey()
-   local unique = ba.tpm.uniquekey(KEY_NAME, 32)
-   return ba.crypto.hash"sha256"(unique)(true)
-end
-
-local function encrypt(token)
-   local iv = ba.rndbs(12)
-   local cipher, tag = ba.crypto.symmetric("GCM", encryptionKey(), iv):encrypt(token)
-   return table.concat({
-      "v1",
-      ba.b64urlencode(iv),
-      ba.b64urlencode(tag),
-      ba.b64urlencode(cipher)
-   }, ":")
-end
-
-local function decrypt(encoded)
-   if type(encoded) ~= "string" then return nil, "encrypted MCP token is missing" end
-   local version, ivText, tagText, cipherText = encoded:match("^([^:]+):([^:]+):([^:]+):([^:]+)$")
-   if version ~= "v1" then return nil, "encrypted MCP token has an unsupported format" end
-   local iv = ba.b64decode(ivText)
-   local tag = ba.b64decode(tagText)
-   local cipher = ba.b64decode(cipherText)
-   if not iv or #iv ~= 12 or not tag or not cipher then
-      return nil, "encrypted MCP token is corrupt"
-   end
-   local token = ba.crypto.symmetric("GCM", encryptionKey(), iv):decrypt(cipher, tag)
-   if not token or token == "" then return nil, "encrypted MCP token cannot be decrypted" end
-   return token
-end
-
 local function validateToken(token)
    token = validation.trim(token)
    if #token < 16 then return nil, "MCP token must contain at least 16 characters" end
@@ -70,7 +39,7 @@ function M.load(app)
       app.mcpTokenError = nil
       return nil
    end
-   local ok, token, err = pcall(decrypt, encoded)
+   local ok, token, err = pcall(app.secretStore.decrypt, KEY_NAME, encoded)
    if not ok then
       err = token
       token = nil
@@ -86,7 +55,7 @@ end
 function M.set(app, token)
    local valid, err = validateToken(token)
    if not valid then return nil, err end
-   local ok, encoded = pcall(encrypt, valid)
+   local ok, encoded = pcall(app.secretStore.encrypt, KEY_NAME, valid)
    if not ok then return nil, tostring(encoded) end
    db.withWrite(app, function(conn)
       local saved, saveErr = conn:execute("INSERT OR REPLACE INTO options(key,value) VALUES(" ..

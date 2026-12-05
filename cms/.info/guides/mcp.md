@@ -39,7 +39,9 @@ requires a new `mcpApiVersion`.
 
 An administrator saves a bearer token at `/admin/mcp/`. The server is disabled
 until the token exists. The token is AES-GCM encrypted in the SQLite `options`
-table with a key derived from `ba.tpm.uniquekey`; it is never returned by MCP.
+table. New installations derive its key from the portable
+`data/<database-name>.secrets.key` file; device-bound installations use the
+Mako TPM device key. The token is never returned by MCP.
 
 The mount-aware endpoint is `<cms-base>/mcp/`:
 

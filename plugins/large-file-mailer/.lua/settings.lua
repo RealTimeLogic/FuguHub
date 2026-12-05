@@ -8,32 +8,12 @@ local mailboxAddress = util.mailboxAddress
 
 local KEY_NAME = "FuguHub-Large-File-Mailer-SMTP"
 
-local function encryptionKey()
-   local unique = ba.tpm.uniquekey(KEY_NAME, 32)
-   return ba.crypto.hash"sha256"(unique)(true)
+local function encryptSecret(ctx, secret)
+   return ctx.app.secretStore.encrypt(KEY_NAME, secret)
 end
 
-local function encryptSecret(secret)
-   local iv = ba.rndbs(12)
-   local cipher, tag = ba.crypto.symmetric("GCM", encryptionKey(), iv):encrypt(secret)
-   return table.concat({
-      "v1", ba.b64urlencode(iv), ba.b64urlencode(tag), ba.b64urlencode(cipher)
-   }, ":")
-end
-
-local function decryptSecret(encoded)
-   if type(encoded) ~= "string" then return nil, "SMTP password is missing" end
-   local version, ivText, tagText, cipherText =
-      encoded:match("^([^:]+):([^:]+):([^:]+):([^:]+)$")
-   if version ~= "v1" then return nil, "SMTP password format is unsupported" end
-   local iv, tag, cipher = ba.b64decode(ivText), ba.b64decode(tagText),
-      ba.b64decode(cipherText)
-   if not iv or #iv ~= 12 or not tag or not cipher then
-      return nil, "SMTP password is corrupt"
-   end
-   local secret = ba.crypto.symmetric("GCM", encryptionKey(), iv):decrypt(cipher, tag)
-   if secret == nil then return nil, "SMTP password cannot be decrypted" end
-   return secret
+local function decryptSecret(ctx, encoded)
+   return ctx.app.secretStore.decrypt(KEY_NAME, encoded)
 end
 
 local function loadSettings(ctx)
@@ -143,7 +123,7 @@ local function saveSettings(ctx, input)
       if #password > 4096 then error("SMTP password is too long", 2) end
    end
    local encryptedPassword = password and password ~= "" and
-      encryptSecret(password) or nil
+      encryptSecret(ctx, password) or nil
    ctx.db.writeSync(function(conn)
       execute(conn, string.format([[
 UPDATE mailer_settings SET

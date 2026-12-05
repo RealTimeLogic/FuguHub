@@ -3,6 +3,13 @@ apps = {
    { name = "", path = "cms.zip" }
 }
 
+-- New databases default to portable encrypted secret storage. Copy the
+-- matching data/<database-name>.secrets.key file with the SQLite database.
+-- Existing databases retain their current mode unless this setting is added;
+-- changing it re-encrypts secrets on the next start.
+-- fuguhub = { secretStorage = "device-bound" }
+-- Development only: fuguhub = { secretStorage = "unprotected" }
+
 -- File Services defaults to Mako home IO when this setting is omitted.
 -- Uncomment and adjust this table to serve another BAS IO or path.
 -- wfs = {

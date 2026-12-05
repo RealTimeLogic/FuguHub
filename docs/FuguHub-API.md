@@ -149,7 +149,7 @@ Current settings fields are:
 | `smqEnabled` | boolean | SMQ messaging; `false`. Also requires HTMX. |
 | `blogBasePath` | string | Blog URL prefix; `"/blog/"`. |
 | `notFoundEnabled` | boolean | Editable CMS 404 handling; `true`. |
-| `notFoundPath` | string | Content path for that 404 page; `"/404/"`. |
+| `notFoundPath` | string | Content or redirect path used for unmatched URLs; `"/404/"`. |
 
 Do not persist settings by assigning these fields. Use the CMS admin UI or MCP
 settings API so validation, related public-link rebasing, and runtime
@@ -1479,16 +1479,20 @@ identity.reset(actor)
 ```
 
 Profiles, queryable role assignments, audit events, and one Base64-encoded
-TPM-encrypted authenticator blob all live in the CMS SQLite database. Passwords
-are never stored in profile or role rows. A user mutation stages a replacement
-TPM database, writes it in the same serialized SQLite transaction as profile
-and role changes, and activates the replacement authenticator only after the
-transaction commits.
+protected authenticator blob all live in the CMS SQLite database. Passwords are
+never stored in profile or role rows. A user mutation stages a replacement
+protected database, writes it in the same serialized SQLite transaction as
+profile and role changes, and activates the replacement authenticator only
+after the transaction commits.
 
-The authenticator blob uses the device-unique mode of `ba.tpm.jsonuser`; it
-cannot be decrypted on another computer. The MCP token and Large File Mailer
-SMTP password likewise use keys derived from `ba.tpm.uniquekey`. Moving the CMS
-database therefore requires the manual's [credential reset and migration procedure](FuguHub-User-Manual.md#move-an-existing-database-to-another-computer).
+`app.secretStore` owns the common protection policy for the authenticator, MCP
+token, and Large File Mailer SMTP password. New databases default to portable
+AES-GCM encryption using `data/<database-name>.secrets.key`. Existing databases
+without mode metadata retain the former device-bound TPM behavior. The
+`fuguhub.secretStorage` configuration value accepts the strings `portable`,
+`device-bound`, and `unprotected`; the last is intended only for development.
+Changing the configured mode re-encrypts all present secrets in one writer
+transaction. See the manual's [database migration procedure](FuguHub-User-Manual.md#move-an-existing-database-to-another-computer).
 
 Password changes, disable/re-enable changes, session-policy changes, role
 removals, and deletion terminate active BAS sessions for the affected user.
@@ -1686,10 +1690,11 @@ The worker claims one recipient through a short serialized SQLite write,
 performs file hashing and SMTP outside the writer callback, and then commits
 delivery or bounded retry state. It waits the configured send interval before
 claiming the next recipient, which makes campaigns with thousands of recipients
-predictably paced and restart-safe. SMTP passwords use `ba.tpm.uniquekey`
-authenticated encryption. Link tokens use 32 random bytes and only SHA-256
-hashes are stored. Downloads are served at the mount-safe `/mailer/d/<token>`
-route with expiry, revocation, file-integrity, optional HTTPS/password,
+predictably paced and restart-safe. SMTP passwords use the common
+`app.secretStore` policy described under Identity and Access. Link tokens use
+32 random bytes and only SHA-256 hashes are stored. Downloads are served at the
+mount-safe `/mailer/d/<token>` route with expiry, revocation, file-integrity,
+optional HTTPS/password,
 failed-attempt, `no-store`, and audit checks.
 
 `createInvitationJob()` creates the same persistent type of paced job for

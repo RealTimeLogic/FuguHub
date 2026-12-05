@@ -29,7 +29,7 @@ work/
   themes/       installed themes outside the engine
   assets/       development assets directory
   assets.zip    optional deployed assets package
-  data/         mutable SQLite database and runtime data
+  data/         mutable SQLite database, portable secret key, and runtime data
 ```
 
 Keep these responsibilities separate:
@@ -46,8 +46,8 @@ Keep these responsibilities separate:
 - `data/`: writable runtime data, including `cms.sqlite.db`.
 
 The database is optional in a new runtime. When `data/cms.sqlite.db` is absent,
-startup creates the required schema and seeds default settings, a primary menu,
-and an editable LSP 404 page.
+startup creates the required schema, `data/cms.secrets.key`, default settings,
+a primary menu, and an editable LSP 404 page.
 
 ## Startup
 
@@ -248,17 +248,28 @@ Keep the SQLite database outside the engine package:
 
 ```text
 data/cms.sqlite.db
+data/cms.secrets.key
 ```
 
 Do not put mutable databases inside `cms.zip` or `assets.zip`.
 
-The identity credential blob, MCP token, and optional Large File Mailer SMTP
-password stored in SQLite use keys unique to the computer. Before moving a
-database, stop Mako and run the source checkout's
-`tools/reset-db-secrets.lua` with the database path in the `FUGUHUB_DB`
-environment variable. The utility creates a backup, removes these credentials,
-and returns the destination CMS to administrator bootstrap mode. A remote MCP
-agent cannot perform this offline filesystem operation.
+New databases use portable encrypted secret storage. Stop Mako, then copy the
+SQLite database and matching `<database-name>.secrets.key` file together. The
+key protects the identity credential blob, MCP token, and optional Large File
+Mailer SMTP password. Protect both files and their backups.
+
+Portable storage is independent of Mako's global TPM root and
+`NewEncryptionKey.h`; the `.secrets.key` file provides the encryption key.
+
+Existing databases without secret-mode metadata retain device-bound storage.
+Set `fuguhub={secretStorage="portable"}` in `mako.conf` and restart on the
+original computer to re-encrypt the saved secrets before copying them. The
+`device-bound` mode remains available for fixed appliances, and `unprotected`
+is restricted to disposable development. If the current device or key is no
+longer available, the source checkout's `tools/reset-db-secrets.lua` removes
+users and secrets while preserving content, then selects portable storage for
+replacement credentials. A remote MCP agent cannot perform these offline
+filesystem operations.
 
 For content operations, call `getGuide` with `id="database"`. For runtime write
 behavior, call `getGuide` with `id="lsp"`.

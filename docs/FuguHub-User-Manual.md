@@ -121,9 +121,11 @@ by its path. For a quick packaged run without an `apps` entry in `mako.conf`,
 use `mako -l::cms.zip`. For engine development from an unpacked checkout, see
 [Develop FuguHub](../README.md#develop-fuguhub).
 
-The first startup creates `data/cms.sqlite.db`, its tables, default settings,
-a primary menu, and an editable 404 page. You do not need to supply a database
-for a new site. An empty site may show its 404 page until you
+The first startup creates `data/cms.sqlite.db`, a matching
+`data/cms.secrets.key`, its tables, default settings, a primary menu, and an
+editable 404 page. Keep the key file with database backups because it protects
+user credentials, the MCP token, and the mailer password. You do not need to
+supply a database for a new site. An empty site may show its 404 page until you
 [publish a homepage](#create-your-first-page).
 
 Open these addresses on the server computer:
@@ -351,8 +353,8 @@ Open **Settings** to configure site-wide behavior:
 | Blog URL prefix | Prefix added to every stored Post path. Changing it moves all post URLs without rewriting each post row. Update menu links that point to posts. |
 | Update pages without a full reload (HTMX) | Updates the page content while keeping the surrounding layout loaded. The theme must support HTMX navigation. |
 | Enable live application updates (SMQ) | Adds live events and browser-to-server calls through Simple Message Queue (SMQ). Requires HTMX and application code that uses SMQ. |
-| Page for missing URLs | Selects the editable CMS page used for unmatched public URLs. |
-| Show a custom page for missing URLs | Installs the low-priority CMS fallback and returns the selected page with HTTP status 404. |
+| Page or redirect for missing URLs | Selects the CMS page or redirect used for unmatched public URLs. |
+| Handle missing URLs | Installs the low-priority CMS fallback. A page is returned with HTTP status 404; a redirect keeps its configured 301 or 302 status. |
 
 HTMX and SMQ are disabled by default. For the application pattern, see
 [LSP and HTMX](https://realtimelogic.com/articles/LSP-htmx-A-Powerful-Duo-for-Embedded-Web-Apps).
@@ -941,29 +943,87 @@ continues after Mako is restarted.
 ## Move an Existing Database to Another Computer
 
 FuguHub stores content, settings, user identities, and encrypted credentials
-in SQLite. The user credential database, MCP token, and saved SMTP password
-use keys unique to the computer. Copying the database alone does not make
-these credentials usable on another computer.
+in SQLite. New installations use portable encrypted storage. The random key is
+stored separately as `data/<database-name>.secrets.key`; the normal standalone
+files are `data/cms.sqlite.db` and `data/cms.secrets.key`.
 
-Use `tools/reset-db-secrets.lua` from this repository to prepare a copy for the
-destination. It preserves content and non-secret settings, but removes user
+To move a portable installation:
+
+1. Stop Mako so the database copy is consistent.
+2. Copy both the SQLite database and its matching `.secrets.key` file into the
+   destination's `data/` directory. Do not rename either file.
+3. Copy the site's assets, external themes, and configuration separately,
+   adjusting hostnames and filesystem paths for the new computer.
+4. Start FuguHub and verify administrator login, user permissions, MCP access,
+   File Services paths, and the mailer settings you use.
+
+The key file is part of the backup. A database without it does not expose the
+encrypted values, but FuguHub cannot open its users or saved secrets. Anyone
+who obtains both files may be able to recover those values, so protect the
+runtime directory and every backup that contains them.
+
+Portable mode does not use Mako's global TPM root or `NewEncryptionKey.h`.
+Its portability comes from the installation-specific `.secrets.key` file.
+Device-bound mode uses Mako's device root instead.
+
+### Secret Storage Modes
+
+FuguHub supports these modes:
+
+| Mode | Intended use | Migration behavior |
+| --- | --- | --- |
+| `portable` | Default for new installations and the usual choice for servers, PCs, and OpenWrt systems. Secrets remain encrypted using the matching `.secrets.key` file. | Copy the database and key file together. |
+| `device-bound` | Fixed appliances where a copied database must not carry working credentials. It uses the Mako TPM device key and creates no portable key file. | Re-encrypt on the original device before moving, or reset the secrets. |
+| `unprotected` | Development and disposable tests only. Values are encoded but not encrypted. | Copying the database copies the values. Never use this mode for a public or production server. |
+
+Existing databases created before portable storage was introduced remain
+device-bound. This avoids silently changing their security policy. To convert
+one while it is still running on the original computer, add this setting to
+`mako.conf` and restart Mako:
+
+```lua
+-- Re-encrypt existing secrets and create data/cms.secrets.key.
+fuguhub = { secretStorage = "portable" }
+```
+
+FuguHub decrypts the existing user database, MCP token, and mailer password,
+then re-encrypts them in one SQLite transaction. Verify login and the configured
+services before copying the database and key. The selected mode is saved in the
+database, so the setting may be removed after a successful conversion.
+
+Set `secretStorage = "device-bound"` to select the appliance-oriented mode for
+a new database or to convert an existing portable database on the current
+computer. Use `secretStorage = "unprotected"` only in a development runtime.
+A mode change must run where the current secrets can still be decrypted. If a
+required portable key is missing, startup stops with an error rather than
+creating a replacement key.
+
+For `CmsDomains`, `fuguhub.secretStorage` supplies the default for every domain.
+An individual `cmsdomains` entry can override it with a string
+`secretStorage` field. Each domain database has a matching key filename, such
+as `cms-example.com.secrets.key` for `cms-example.com.sqlite.db`.
+
+### Reset Secrets When They Cannot Be Migrated
+
+Use `tools/reset-db-secrets.lua` only when the original device or portable key
+is unavailable, or when you intentionally want to remove every saved secret.
+The tool preserves content and non-secret settings, but removes user
 credentials, identity profiles and role assignments, the MCP token, and the
-saved SMTP password. The mailer is disabled when its password is removed.
-Plan to recreate user accounts and their access permissions on the destination.
+saved SMTP password. The mailer is disabled when its password is removed. The
+tool also selects portable secret storage so replacement credentials can move
+with the database and its matching `.secrets.key` file.
 
-1. Stop Mako before copying the source database so the copy is consistent.
-   Work on the copy you intend to move, keeping the original for recovery.
-2. From the repository root, run the reset utility against that copy. Set
-   `FUGUHUB_DB` to its full path using one of the commands below.
-3. Copy the prepared database into the destination's `data/` directory. Copy
-   the site's assets, external themes, and configuration separately, adjusting
-   hostnames and filesystem paths for the new computer.
-4. From the destination runtime directory, create a new administrator using
-   the [first-start command](#bootstrap-from-the-command-line). Configure a new
-   MCP token if needed, recreate users and permissions, and enter the SMTP
-   password before enabling the mailer.
-5. Check the public site, administrator login, file permissions, and any MCP
-   or mailer connection you use before allowing normal access.
+1. Stop Mako and work on a copy of the database, keeping the original for
+   recovery.
+2. From the repository root, set `FUGUHUB_DB` to the copy's full path and run
+   the reset utility using one of the commands below.
+3. Copy the prepared database to the destination. On first startup, FuguHub
+   creates the matching `.secrets.key` file. Recreate the administrator, users,
+   access permissions, MCP token, and mailer password.
+
+If you start the prepared database and recreate credentials on the source
+computer instead, copy both the database and the newly created `.secrets.key`
+file to the destination.
 
 In PowerShell, replace the example path with the database copy:
 

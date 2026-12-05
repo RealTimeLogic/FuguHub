@@ -51,6 +51,8 @@ local function loadDomain(entry, config, provider, identityManagementUrl)
       assetsZipName = "assets-" .. entry.host .. ".zip",
       dirPrio = prio,
       wfsConfig = config.wfs,
+      requestedSecretStorageMode = entry.secretStorage or
+         (type(config.fuguhub) == "table" and config.fuguhub.secretStorage),
       identityManagementUrl = identityManagementUrl
    }, { __index = _G })
    appEnv.app = appEnv
