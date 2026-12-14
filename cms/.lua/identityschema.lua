@@ -9,16 +9,8 @@ local SYSTEM_ROLES = {
    { "mailer-manager", "Contact, job, and mailer administration" }
 }
 
-local function quote(value)
-   return luasql.quotestr(tostring(value or ""))
-end
-
-local function exec(conn, sql)
-   local result, err = conn:execute(sql)
-   if result == nil then error(tostring(err or "SQL execution failed"), 2) end
-   if type(result) == "userdata" and result.close then result:close() end
-   return result
-end
+local db = appreq "db"
+local quote, exec = db.quote, db.execute
 
 function M.ensure(ctx)
    ctx.db.writeSync(function(conn)

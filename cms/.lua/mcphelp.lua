@@ -4,10 +4,10 @@ local rw = require "rwfile"
 local M = {}
 
 M.cmsVersion = "0.3.0"
-M.apiVersion = "0.7.0"
+M.apiVersion = "0.8.0"
 M.schemaVersion = 2
 M.mcpMilestone = "mcp-api-" .. M.apiVersion
-M.mcpMilestoneDate = "2026-07-28"
+M.mcpMilestoneDate = "2026-12-12"
 
 local readAnnotations = { readOnlyHint = true, idempotentHint = true }
 
@@ -492,6 +492,7 @@ function M.capabilities(app, mcp, archive)
          version = M.cmsVersion,
          schemaVersion = M.schemaVersion,
          mcpApiVersion = M.apiVersion,
+         mcpProtocolVersion = FastMCP.protocolVersion,
          mcpDesignStatus = "milestone",
          mcpMilestone = M.mcpMilestone,
          mcpMilestoneDate = M.mcpMilestoneDate
@@ -682,8 +683,7 @@ function M.capabilities(app, mcp, archive)
          themeEntryBytes = 16 * 1024 * 1024,
          themeEntries = 2048,
          themeDepth = 32,
-         themeTicketSeconds = 5 * 60,
-         sessions = 16
+         themeTicketSeconds = 5 * 60
       },
       transferCompatibility = {
          format = archive.format,

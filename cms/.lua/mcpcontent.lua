@@ -7,11 +7,7 @@ local publicContent = appreq "content"
 local M = {}
 local clearRuntime
 
-local function exec(conn, sql)
-   local ok, err = conn:execute(sql)
-   if not ok then error(tostring(err), 2) end
-   return ok
-end
+local exec = db.execute
 
 local function requireText(value, label, maxLength)
    value = validation.trim(value)
@@ -179,24 +175,12 @@ WHERE ct.content_id IN (]] .. table.concat(ids, ",") ..
    return grouped
 end
 
-local function serialize(app, conn, row)
-   if not row then return nil end
-   return {
-      id = tonumber(row.id),
-      type = row.type,
-      path = row.path,
-      publicPath = assert(contentpath.publicPath(app, row.type, row.path)),
-      title = row.title,
-      bodyHtml = row.body_html,
-      renderMode = row.render_mode,
-      status = row.status,
-      createdAt = tonumber(row.created_at),
-      updatedAt = tonumber(row.updated_at),
-      metaDescription = row.meta_description or "",
-      headHtml = row.head_html or "",
-      cachePolicy = row.cache_policy or "default",
-      terms = rowTerms(conn, row.id)
-   }
+-- Large bodies are optional in list and batch results. Do not load them into
+-- Lua (or the SQLite sort) unless the caller requested them.
+local function selectContent(includeBody)
+   return includeBody and "SELECT * FROM content" or
+      [[SELECT id,type,path,title,render_mode,status,created_at,updated_at,
+         meta_description,cache_policy FROM content]]
 end
 
 local function serializeListRow(app, row, includeBody, rowTermList)
@@ -221,9 +205,14 @@ local function serializeListRow(app, row, includeBody, rowTermList)
    return item
 end
 
-local function rowBySelector(app, conn, selector)
+local function serialize(app, conn, row)
+   if row then return serializeListRow(app, row, true, rowTerms(conn, row.id)) end
+end
+
+local function rowBySelector(app, conn, selector, sql)
+   sql = sql or selectContent(true)
    if tonumber(selector.id) then
-      return db.one(conn, "SELECT * FROM content WHERE id=" .. tonumber(selector.id))
+      return db.one(conn, sql .. " WHERE id=" .. tonumber(selector.id))
    end
    if not selector.path then return nil, "A content id or path is required" end
 
@@ -236,20 +225,18 @@ local function rowBySelector(app, conn, selector)
       local stored
       stored, err = contentpath.storagePath(app, kind, path)
       if not stored then return nil, err end
-      return db.one(conn, "SELECT * FROM content WHERE type=" .. db.quote(kind) ..
+      return db.one(conn, sql .. " WHERE type=" .. db.quote(kind) ..
          " AND path=" .. db.quote(stored))
    end
 
    local publicPostPath = contentpath.postStoragePath(app, path)
    if publicPostPath then
-      local post = db.one(conn, "SELECT * FROM content WHERE type='post' AND path=" ..
+      local post = db.one(conn, sql .. " WHERE type='post' AND path=" ..
          db.quote(publicPostPath))
       if post then return post end
    end
 
-   local rows = db.rows(conn, "SELECT * FROM content WHERE (type<>'post' AND path=" ..
-      db.quote(path) .. ") OR (type='post' AND path=" .. db.quote(path) ..
-      ") ORDER BY id LIMIT 2")
+   local rows = db.rows(conn, sql .. " WHERE path=" .. db.quote(path) .. " LIMIT 2")
    if #rows > 1 then
       return nil, "Content path is ambiguous; specify type or use the numeric id"
    end
@@ -273,20 +260,21 @@ function M.getBatch(app, args)
    if #ids + #paths > 100 then return nil, "Batch content reads are limited to 100 selectors" end
    return db.withRead(app, function(conn)
       local rows, seen, missing = {}, {}, {}
-      for _, id in ipairs(ids) do
-         local row = rowBySelector(app, conn, { id = id })
-         if row and not seen[row.id] then
-            seen[row.id] = true
-            rows[#rows + 1] = row
-         else
-            missing[#missing + 1] = "id:" .. tostring(id)
+      local sql = selectContent(args.includeBody)
+      if #ids > 0 then
+         local keys = {}
+         for i, id in ipairs(ids) do keys[i] = tostring(assert(tonumber(id))) end
+         rows = db.rows(conn, sql .. " WHERE id IN (" .. table.concat(keys, ",") .. ")")
+         for _, row in ipairs(rows) do seen[tonumber(row.id)] = true end
+         for _, id in ipairs(ids) do
+            if not seen[tonumber(id)] then missing[#missing + 1] = "id:" .. tostring(id) end
          end
       end
       for _, path in ipairs(paths) do
-         local row, selectorErr = rowBySelector(app, conn, { path = path })
+         local row, selectorErr = rowBySelector(app, conn, { path = path }, sql)
          if selectorErr then return nil, selectorErr end
-         if row and not seen[row.id] then
-            seen[row.id] = true
+         if row and not seen[tonumber(row.id)] then
+            seen[tonumber(row.id)] = true
             rows[#rows + 1] = row
          elseif not row then
             missing[#missing + 1] = "path:" .. tostring(path)
@@ -373,8 +361,8 @@ function M.list(app, args)
       id = { sql = "id", numeric = true },
       updatedAt = { sql = "COALESCE(updated_at,0)", numeric = true },
       createdAt = { sql = "COALESCE(created_at,0)", numeric = true },
-      title = { sql = "LOWER(title)", field = "title" },
-      path = { sql = "path", field = "path" }
+      title = { sql = "LOWER(title)" },
+      path = { sql = "path" }
    }
    local sortColumn = sortColumns[sort]
    if not sortColumn then return nil, "Unsupported content sort" end
@@ -400,7 +388,7 @@ function M.list(app, args)
          " OR (" .. sortColumn.sql .. "=" .. valueSql .. " AND id" .. compare .. cursorId .. "))"
    end
 
-   local sql = "SELECT * FROM content"
+   local sql = selectContent(args.includeBody)
    if #where > 0 then sql = sql .. " WHERE " .. table.concat(where, " AND ") end
    sql = sql .. " ORDER BY " .. sortColumn.sql .. " " .. direction:upper() ..
       ",id " .. direction:upper() .. " LIMIT " .. (limit + 1)
@@ -432,7 +420,8 @@ function M.list(app, args)
          if sort == "id" then value = tonumber(last.id)
          elseif sort == "updatedAt" then value = tonumber(last.updated_at) or 0
          elseif sort == "createdAt" then value = tonumber(last.created_at) or 0
-         else value = tostring(last[sortColumn.field] or ""):lower() end
+         elseif sort == "title" then value = last.title:lower()
+         else value = last.path end
          result.nextCursor = tostring(value) .. ":" .. tostring(last.id)
       end
       return result
@@ -465,9 +454,10 @@ function M.validate(app, args)
 end
 
 function M.dependencies(app, selector)
-   local existing, err = M.get(app, selector or {})
-   if not existing then return nil, err end
    return db.withRead(app, function(conn)
+      local row, err = rowBySelector(app, conn, selector or {}, selectContent(false))
+      if not row then return nil, err or "Content was not found" end
+      local existing = serializeListRow(app, row, false)
       local menuItems = db.rows(conn, [[SELECT mi.id,mi.label,mi.url,m.slug menu_slug
          FROM menu_items mi JOIN menus m ON m.id=mi.menu_id
          WHERE mi.content_id=]] .. tonumber(existing.id) .. " OR mi.url=" ..
@@ -482,7 +472,7 @@ function M.dependencies(app, selector)
       local prefix = existing.path:sub(-1) == "/" and existing.path or existing.path .. "/"
       local children = db.rows(conn, "SELECT id,path,title,status FROM content WHERE id<>" ..
          tonumber(existing.id) .. " AND type=" .. db.quote(existing.type) ..
-         " AND path LIKE " .. db.quote(prefix .. "%") .. " ORDER BY path")
+         " AND instr(path," .. db.quote(prefix) .. ")=1 ORDER BY path")
       for _, row in ipairs(children) do row.id = tonumber(row.id) end
       return {
          content = {
@@ -537,7 +527,7 @@ function M.deletePermanent(app, args)
    end
    local removedMenuItems, removedRedirects = 0, 0
    local ok, writeErr = pcall(db.withWrite, app, function(conn)
-      local current = db.one(conn, "SELECT * FROM content WHERE id=" ..
+      local current = db.one(conn, "SELECT id,type,path,updated_at FROM content WHERE id=" ..
          tonumber(dependencies.content.id))
       if not current then error("Content was not found", 2) end
       if args.expectedUpdatedAt ~= nil and

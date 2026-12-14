@@ -29,7 +29,7 @@ Build a FuguHub LSP and HTMX interface for this goal:
    provide only generic rendering and the HTMX/SMQ shell. Do not add a
    path-specific condition to `layout.lsp`; HTMX fragment entry will bypass it.
    If the design requires automatic per-content browser dependencies, report
-   that MCP API `0.7.0` does not expose them.
+   that MCP API `0.8.0` does not expose them.
 10. Use `writeTextAsset` with `confirmedExecutable=true` for LSP, Lua modules,
    and `.preload`. Ask before calling `restartAssetsApplication`.
 11. Use the `publicUrl` returned by each asset write and call `testPublicPath`

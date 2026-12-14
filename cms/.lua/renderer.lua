@@ -12,11 +12,7 @@ local function callWithRequestApp(_ENV, activeApp, fn)
    local oldApp = _ENV.app
    _ENV.app = activeApp
    local ok, result = pcall(fn)
-   if oldApp == nil then
-      _ENV.app = nil
-   else
-      _ENV.app = oldApp
-   end
+   _ENV.app = oldApp
    return ok, result
 end
 
@@ -27,24 +23,18 @@ function M.renderBody(_ENV, app, content, pageState)
       local cache = app.renderCache and app.renderCache.lsp
       local key = tostring(content.id or content.path or "")
       local cached = cache and cache[key]
-      local lua, err
-      if cached and cached.body == body then
-         lua = cached.lua
-      else
-         lua, err = ba.parselsp(body)
-         if lua and cache then cache[key] = { body = body, lua = lua } end
-      end
-      if not lua then
-         error("Compiling LSP failed: " .. tostring(err), 2)
-      end
-      local fn
-      fn, err = load(lua, content.path or "cms-content", "t", _ENV)
+      local fn = cached and cached.body == body and cached.fn
       if not fn then
-         error("Loading LSP failed: " .. tostring(err), 2)
+         local lua, err = ba.parselsp(body)
+         if not lua then error("Compiling LSP failed: " .. tostring(err), 2) end
+         -- Standalone BAS pages bind _ENV from the first argument on every
+         -- call. Never capture a request environment in the cached function.
+         fn, err = load(lua, content.path or "cms-content", "t", {})
+         if not fn then error("Loading LSP failed: " .. tostring(err), 2) end
+         if cache then cache[key] = { body = body, fn = fn } end
       end
       local activeApp = requestApp(app)
-      local ok
-      ok, err = callWithRequestApp(_ENV, activeApp, function()
+      local ok, err = callWithRequestApp(_ENV, activeApp, function()
          if activeApp.configureLspEnv then
             activeApp.configureLspEnv(_ENV, content)
          end

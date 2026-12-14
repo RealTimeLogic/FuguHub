@@ -20,17 +20,7 @@ end
 
 M.validate = validateToken
 
-function M.secureEqual(a, b)
-   a, b = tostring(a or ""), tostring(b or "")
-   local length = math.max(#a, #b, 32)
-   local different = (#a == #b) and 0 or 1
-   for index = 1, length do
-      if (a:byte(index) or 0) ~= (b:byte(index) or 0) then
-         different = different + 1
-      end
-   end
-   return different == 0
-end
+M.secureEqual = validation.secureEqual
 
 function M.load(app)
    local encoded = optionValue(app)

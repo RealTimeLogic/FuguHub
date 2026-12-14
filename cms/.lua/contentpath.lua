@@ -48,10 +48,15 @@ function M.key(contentType, path)
    return tostring(contentType or "") .. "\0" .. tostring(path or "")
 end
 
-function M.decorate(app, row)
-   if not row then return nil end
+function M.copy(row)
    local out = {}
    for key, value in pairs(row) do out[key] = value end
+   return out
+end
+
+function M.decorate(app, row)
+   if not row then return nil end
+   local out = M.copy(row)
    out.stored_path = row.path
    out.public_path = assert(M.publicPath(app, row.type, row.path))
    out.path = out.public_path

@@ -33,6 +33,13 @@ function M.nextRevision(previous, proposed)
    )
 end
 
+function M.execute(conn, sql)
+   local result, err = conn:execute(sql)
+   if not result then error(tostring(err or "SQL execution failed"), 2) end
+   if type(result) == "userdata" and result.close then result:close() end
+   return result
+end
+
 function M.one(conn, sql)
    local cur = assert(conn:execute(sql))
    local row = cur:fetch({}, "a")
@@ -261,11 +268,11 @@ end
 
 function M.withRead(app, fn)
    local env, conn = app.db.openRead()
-   local ok, a, b, c = pcall(fn, conn)
+   local ok, a, b, c, d = pcall(fn, conn)
    conn:close()
    env:close()
    if not ok then error(a, 2) end
-   return a, b, c
+   return a, b, c, d
 end
 
 function M.withWrite(app, fn)

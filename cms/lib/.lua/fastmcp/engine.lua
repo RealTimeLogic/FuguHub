@@ -2,13 +2,8 @@ local FastMCP = {}
 FastMCP.__index = FastMCP
 local Schema = require "fastmcp.schema"
 
-FastMCP.VERSION = "0.2.0"
-FastMCP.protocolVersionDefault = "2025-11-25"
-FastMCP.supportedProtocolVersions = {
-   ["2025-11-25"] = true,
-   ["2025-06-18"] = true,
-   ["2025-03-26"] = true
-}
+FastMCP.VERSION = "0.3.0"
+FastMCP.protocolVersion = "2026-07-28"
 
 local function shallowCopy(t)
    local out = {}
@@ -172,6 +167,7 @@ function FastMCP.create(options)
 
    local self = setmetatable({}, FastMCP)
    self.name = options.name
+   self.title = options.title
    self.version = tostring(options.version or FastMCP.VERSION)
    self.instructions = options.instructions
    self.websiteUrl = options.websiteUrl
@@ -180,7 +176,6 @@ function FastMCP.create(options)
    self.defaultEnabled = options.defaultEnabled ~= false
    self.authorize = options.authorize
    self.onDuplicate = options.onDuplicate or "replace"
-   self.experimentalCapabilities = options.experimentalCapabilities or {}
    self.strictSchemas = options.strictSchemas ~= false
 
    self.tools = {}
@@ -191,7 +186,6 @@ function FastMCP.create(options)
    self.resourceTemplateOrder = {}
    self.prompts = {}
    self.promptOrder = {}
-   self.loggingLevel = "info"
    return self
 end
 
@@ -236,7 +230,6 @@ function FastMCP:tool(name, options, handler)
       meta = mergeMeta(options),
       annotations = options.annotations,
       icons = options.icons,
-      execution = options.execution,
       enabled = componentEnabled(self, options),
       timeoutMs = options.timeoutMs,
       authorize = options.authorize or options.auth,
@@ -364,7 +357,6 @@ function FastMCP:listTools(ctx)
 	    outputSchema = tool.outputSchema,
 	    annotations = tool.annotations,
 	    icons = tool.icons,
-	    execution = tool.execution,
 	    _meta = publicMeta(tool)
 	 }
 	 out[#out + 1] = item
@@ -449,7 +441,7 @@ function FastMCP:findResourceTemplate(uri, ctx)
 	    local params = {}
 	    for i, name in ipairs(tmpl.paramNames) do
 	       local decoded, decodeErr = percentDecode(captures[i])
-	       if not decoded then return tmpl, nil, FastMCP.error("Invalid resource-template parameter", { code=decodeErr, field=name }) end
+	       if not decoded then return tmpl, nil, FastMCP.protocolError(-32602, "Invalid resource-template parameter", { code=decodeErr, field=name }) end
 	       params[name] = decoded
 	    end
 	    local properties, required = {}, {}
@@ -458,7 +450,7 @@ function FastMCP:findResourceTemplate(uri, ctx)
 	       if def.required == true then required[#required + 1] = name end
 	    end
 	    local checked, validationErr = Schema.validate({ type="object", properties=properties, required=required, additionalProperties=false }, params, { strict=self.strictSchemas })
-	    if validationErr then return tmpl, nil, FastMCP.error("Invalid resource-template parameter", validationErr) end
+	    if validationErr then return tmpl, nil, FastMCP.protocolError(-32602, "Invalid resource-template parameter", validationErr) end
 	    return tmpl, checked
 	 end
       end
@@ -624,42 +616,27 @@ function FastMCP:capabilities()
       caps.resources = { listChanged = false }
    end
    if next(self.prompts) ~= nil then caps.prompts = { listChanged = false } end
-   for k, v in pairs(self.experimentalCapabilities) do caps[k] = v end
    return caps
 end
 
-function FastMCP:initializeResult(params, ctx)
-   params = params or {}
-   local requested = params.protocolVersion
-   local protocolVersion = FastMCP.supportedProtocolVersions[requested] and requested or FastMCP.protocolVersionDefault
+function FastMCP:serverInfo()
+   return {
+      name = self.name,
+      title = self.title,
+      version = self.version,
+      websiteUrl = self.websiteUrl,
+      icons = self.icons
+   }
+end
+
+function FastMCP:discover(ctx)
    local instructions = self.instructions
-   if type(instructions) == "function" then
-      local ok, value = pcall(instructions, ctx or {})
-      instructions = ok and value or nil
-   end
-   local result = {
-      protocolVersion = protocolVersion,
-      serverInfo = {
-	 name = self.name,
-	 title = self.title,
-	 version = self.version,
-	 websiteUrl = self.websiteUrl,
-	 icons = self.icons
-      },
+   if type(instructions) == "function" then instructions = instructions(ctx) end
+   return {
+      supportedVersions = FastMCP.array{ FastMCP.protocolVersion },
       instructions = instructions,
       capabilities = self:capabilities()
    }
-   if ctx and ctx.serverOrigin then
-      result._meta = {
-	 serverOrigin = ctx.serverOrigin,
-	 urlGuidance = "Server-derived URLs are advisory. Prefer tool-result URLs when present."
-      }
-   end
-   return result
-end
-
-function FastMCP:setLoggingLevel(level)
-   return FastMCP.protocolError(-32601, "Logging is not implemented")
 end
 
 return FastMCP

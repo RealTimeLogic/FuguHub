@@ -31,9 +31,8 @@ local categorySelect = [[SELECT t.*,
    WHERE t.type='category']]
 
 local function categoryBySelector(conn, selector)
-   local id = tonumber(selector)
-   if id then
-      return db.one(conn, categorySelect .. " AND t.id=" .. id .. " GROUP BY t.id")
+   if type(selector) == "number" then
+      return db.one(conn, categorySelect .. " AND t.id=" .. selector .. " GROUP BY t.id")
    end
    local slug, err = validation.slug(selector, "Category slug")
    if not slug then return nil, err end
@@ -126,7 +125,7 @@ function M.replaceContentCategoriesConn(conn, contentId, categoryIds)
    end
 end
 
-function M.postsByCategory(app, selector, options)
+function M.categoryArchive(app, selector, options)
    options = options or {}
    local limit = math.min(math.max(math.floor(tonumber(options.limit) or 20), 1), 100)
    local offset = math.max(math.floor(tonumber(options.offset) or 0), 0)
@@ -143,8 +142,14 @@ function M.postsByCategory(app, selector, options)
       for index, row in ipairs(rows) do
          rows[index] = contentpath.decorate(app, row)
       end
-      return rows
+      return rows, decorateCategory(app, category)
    end)
+end
+
+function M.postsByCategory(app, selector, options)
+   local posts, categoryOrError = M.categoryArchive(app, selector, options)
+   if not posts then return nil, categoryOrError end
+   return posts
 end
 
 function M.install(app)

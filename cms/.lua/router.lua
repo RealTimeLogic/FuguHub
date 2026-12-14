@@ -13,20 +13,19 @@ local function acceptsDeflate(_ENV)
    for token in ae:gmatch("[^,]+") do
       local name = token:match("^%s*([^;%s]+)")
       if name and name:lower() == "deflate" then
-         local q = token:match("[;%s]q%s*=%s*([%d%.]+)")
-         return not q or tonumber(q) ~= 0
+         local q = token:match("[;%s][qQ]%s*=%s*([^;%s]+)")
+         return not q or (tonumber(q) or 0) > 0
       end
    end
    return false
 end
 
-local function setVariantHeaders(_ENV, app)
-   local vary = "Accept-Encoding"
-   if settings.isHtmxEnabled(app) then
-      vary = vary .. ", HX-Request, HX-History-Restore-Request"
-   end
-   _ENV.response:setheader("Vary", vary)
-   return vary
+local function variantHeaders(app, policy)
+   return {
+      ["Vary"] = settings.isHtmxEnabled(app) and
+         "Accept-Encoding, HX-Request, HX-History-Restore-Request" or "Accept-Encoding",
+      ["Cache-Control"] = policy
+   }
 end
 
 local function normalizedCachePolicy(row)
@@ -37,113 +36,66 @@ local function normalizedCachePolicy(row)
    return row.render_mode == "html" and "revalidate" or "no-cache"
 end
 
-local function cacheVariant(_ENV, app)
-   local isFragment = settings.isHtmxEnabled(app) and
-      _ENV.request:header("hx-request") and
-      not _ENV.request:header("hx-history-restore-request")
-   return isFragment and "fragment" or "full"
+local function isHtmxFragmentRequest(_ENV, htmxEnabled)
+   return htmxEnabled and _ENV.request:header("hx-request") == "true" and
+      _ENV.request:header("hx-history-restore-request") ~= "true"
 end
 
-local function contentEtag(_ENV, app, row, updated)
-   local id = tostring(row.id or row.path or "0"):gsub("[^%w%._%-]", "_")
-   local presentation = tostring(app.presentationRevision or "0"):gsub("[^%w%._%-]", "_")
-   return 'W/"cms-' .. id .. "-" .. tostring(updated) .. "-" .. presentation ..
-      "-" .. cacheVariant(_ENV, app) .. '"'
-end
-
-local function etagMatches(_ENV, etag)
-   local inm = _ENV.request:header("If-None-Match")
-   return inm == "*" or (inm and inm:find(etag, 1, true) ~= nil)
+local function etagMatches(header, etag)
+   if not header then return false end
+   -- GET and HEAD use weak comparison against complete entity tags.
+   if header == "*" or header == etag then return true end
+   local strong = etag:sub(3)
+   for token in header:gmatch("[^,]+") do
+      local tag = token:match('^%s*(.-)%s*$')
+      if tag == etag or tag == strong then return true end
+   end
+   return false
 end
 
 local function setResponseHeaders(response, headers)
-   for name, value in pairs(headers or {}) do
-      if name == "Last-Modified-Time" then
-         response:setdateheader("Last-Modified", value)
-      else
-         response:setheader(name, value)
-      end
-   end
+   for name, value in pairs(headers) do response:setheader(name, value) end
 end
 
-local function contentCacheHeaders(_ENV, app, row, policy, updated)
-   local headers = {
-      ["Vary"] = setVariantHeaders(_ENV, app),
-      ["Cache-Control"] = policy == "revalidate" and "private, max-age=0, must-revalidate" or "no-cache",
-   }
-   if policy == "revalidate" and updated then
-      headers["ETag"] = contentEtag(_ENV, app, row, updated)
-   end
-   return headers
-end
-
-local function applyContentCachePolicy(_ENV, app, row)
-   local response = _ENV.response
-
+local function applyContentCachePolicy(_ENV, app, row, statusCode)
    local policy = normalizedCachePolicy(row)
-   if policy == "no-store" then
-      local headers = {
-         ["Vary"] = setVariantHeaders(_ENV, app),
-         ["Cache-Control"] = "no-store",
-      }
-      setResponseHeaders(response, headers)
-      return false, headers
+   local headers = variantHeaders(app, policy == "revalidate" and
+      "private, max-age=0, must-revalidate" or policy)
+   local updated = policy == "revalidate" and tonumber(row.updated_at)
+   if updated and not statusCode then
+      local variant = isHtmxFragmentRequest(_ENV, settings.isHtmxEnabled(app)) and "fragment" or "full"
+      headers.ETag = 'W/"cms-' .. row.id .. "-" .. updated .. "-" ..
+         app.presentationRevision .. "-" .. variant .. '"'
    end
-
-   local updated = row.updated_at and tonumber(row.updated_at)
-   local headers = contentCacheHeaders(_ENV, app, row, policy, updated)
-   setResponseHeaders(response, headers)
-   if policy ~= "revalidate" or not row.updated_at then
-      return false, headers
-   end
-
-   if not updated then
-      return false, headers
-   end
-   local ifNoneMatch = _ENV.request:header("If-None-Match")
-   if ifNoneMatch then
-      if etagMatches(_ENV, headers["ETag"]) then
+   if headers.ETag and etagMatches(request:header("If-None-Match"), headers.ETag) then
+      local method = request:method()
+      if method == "GET" or method == "HEAD" then
+         setResponseHeaders(response, headers)
          response:setstatus(304)
-         return true, headers
+         return true
       end
-      return false, headers
    end
    return false, headers
 end
 
 local function renderWithOptionalCompression(_ENV, app, templateName, model)
-   local response = _ENV.response
-   if not response:initial() then trace"PATCH not initial" return false end
-   local function render()
+   if not response:initial() then return false end
+   local compressed = acceptsDeflate(_ENV) and response:setresponse()
+   setResponseHeaders(response, model.responseHeaders)
+   response:setcontenttype("text/html; charset=utf-8")
+   local ok, err = renderer.renderTemplate(_ENV, app, templateName, model)
+   if not ok then
+      if compressed then compressed:abort() end
+      if not response:committed() then
+         response:reset()
+         response:senderror(500, err or "CMS rendering failed")
+      end
+   elseif compressed then
       setResponseHeaders(response, model.responseHeaders)
       response:setcontenttype("text/html; charset=utf-8")
-      return renderer.renderTemplate(_ENV, app, templateName, model)
+      compressed:finalize(true)
    end
-   if acceptsDeflate(_ENV) then
-      local xrsp = response:setresponse()
-      local ok, err = render()
-      if ok then
-         setResponseHeaders(response, model.responseHeaders)
-         response:setcontenttype("text/html; charset=utf-8")
-         xrsp:finalize(true)
-         return true
-      end
-      xrsp:abort()
-      response:reset()
-      response:senderror(500, err or "CMS rendering failed")
-      return true
-   end
-   local ok, err = render()
-   if ok then return true end
-   if response:initial() then response:reset() end
-   response:senderror(500, err or "CMS rendering failed")
    return true
-end
-
-local function isHtmxFragmentRequest(_ENV, htmxEnabled)
-   return htmxEnabled and
-      _ENV.request:header("hx-request") and
-      not _ENV.request:header("hx-history-restore-request")
 end
 
 local function accessContext(_ENV, route, row)
@@ -231,10 +183,7 @@ local function categorySlugForPath(blogBasePath, path)
 end
 
 local function renderArchive(_ENV, app, path, title, posts, category)
-   local headers = {
-      ["Vary"] = setVariantHeaders(_ENV, app),
-      ["Cache-Control"] = "no-cache",
-   }
+   local headers = variantHeaders(app, "no-cache")
    setResponseHeaders(_ENV.response, headers)
    local route = category and "category" or "archive"
    local archiveRow = {
@@ -260,7 +209,7 @@ local function renderArchive(_ENV, app, path, title, posts, category)
 end
 
 function M.renderContentPath(_ENV, app, path, routeName, statusCode)
-   local redir = content.redirectByPath(app, path)
+   local redir = routeName ~= "content" and content.redirectByPath(app, path)
    if redir then
       _ENV.response:sendredirect(app.url(redir.to_path),
          tonumber(redir.status_code) == 301)
@@ -273,10 +222,7 @@ function M.renderContentPath(_ENV, app, path, routeName, statusCode)
    if emitAccess(_ENV, app, routeName or "content", row) then
       return true
    end
-   if statusCode then
-      _ENV.response:setstatus(statusCode)
-   end
-   local handled, headers = applyContentCachePolicy(_ENV, app, row)
+   local handled, headers = applyContentCachePolicy(_ENV, app, row, statusCode)
    if handled then
       return true
    end
@@ -313,10 +259,7 @@ function M.new(app)
             response:sendredirect(app.url(row.path .. "?cms-preview=" .. previewId))
             return true
          end
-         local headers = {
-            ["Vary"] = setVariantHeaders(_ENV, app),
-            ["Cache-Control"] = "no-store",
-         }
+         local headers = variantHeaders(app, "no-store")
          setResponseHeaders(response, headers)
          if emitAccess(_ENV, app, "preview", row) then
             return true
@@ -337,9 +280,8 @@ function M.new(app)
 
       local categorySlug = categorySlugForPath(blogBasePath, path)
       if categorySlug then
-         local category = terms.category(app, categorySlug)
-         if category then
-            local posts = terms.postsByCategory(app, category.id, { limit = 20 })
+         local posts, category = terms.categoryArchive(app, categorySlug)
+         if posts then
             return renderArchive(_ENV, app, path, category.name, posts, category)
          end
       end

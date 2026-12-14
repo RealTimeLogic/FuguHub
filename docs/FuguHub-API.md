@@ -391,7 +391,7 @@ This lifecycle method:
 4. reruns `assets/.preload` when present;
 5. restarts the SMQ broker when enabled;
 6. updates the assets LSP environment;
-7. invalidates CMS page tables, parsed-LSP cache, and presentation revision.
+7. invalidates CMS page tables, compiled LSP cache, and presentation revision.
 
 Call it without arguments. It returns a table:
 
@@ -768,9 +768,8 @@ app.clearPageTables()
 
 ### `app.clearRenderCache()`
 
-Takes no arguments and returns no values. Clears the parsed database-LSP
-cache. The next request reparses LSP bodies as
-needed.
+Takes no arguments and returns no values. Clears the compiled functions for
+database LSP pages. The next request parses and compiles each body as needed.
 
 ### `app.clearReadCache()`
 
@@ -782,8 +781,8 @@ output, or validators.
 
 ### `app.invalidateRuntime()`
 
-Takes no arguments and returns no values. Clears page tables, parsed-LSP
-state, and database read caches, advances the
+Takes no arguments and returns no values. Clears page tables, compiled LSP
+functions, and database read caches, advances the
 presentation revision, and therefore changes CMS-generated ETags:
 
 ```lua
@@ -1629,6 +1628,7 @@ mailer.addListMembers(listId, contactIds)
 mailer.removeListMembers(listId, contactIds)
 mailer.transferListMembers(sourceListId, destinationListId [, contactIds [, deleteSource]])
 mailer.templates([includeSource])
+mailer.templateSource(id)
 mailer.saveTemplate(template)
 mailer.deleteTemplate(id)
 mailer.resolveRecipients(contactIds, listIds)
@@ -1835,8 +1835,10 @@ the bare email address. CSV imports map these contact fields directly; a source
 ##### Templates and delivery history
 
 `templates(false)` omits EML source bodies and is suitable for selection lists.
-`saveTemplate()` accepts a complete EML source, validates it with the plugin's
-private EML parser, and increments its revision on update. `parseTemplate()`
+`templateSource(id)` returns one template's EML source and raises an error
+for an invalid or missing template ID. `saveTemplate()` validates a complete
+EML message and increments its revision on update. Separate the headers from
+the body with a blank line. MIME nesting is limited to 32 levels. `parseTemplate()`
 returns the parsed subject plus the first plain-text and HTML MIME bodies. The
 authenticated operator API exposes the same parser through the `parse-eml`
 action so Compose and Invitations can split pasted EML into editable fields.

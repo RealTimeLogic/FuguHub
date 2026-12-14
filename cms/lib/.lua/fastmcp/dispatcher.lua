@@ -7,7 +7,7 @@ local jsonEncode = ba.json.encode
 local function jsonRpcError(id, code, message, data)
    local err = {
       code = code,
-      message = message
+      message = tostring(message)
    }
    if data ~= nil then err.data = data end
    return {
@@ -15,18 +15,6 @@ local function jsonRpcError(id, code, message, data)
       id = id,
       error = err
    }
-end
-
-local function jsonRpcResult(id, result)
-   return {
-      jsonrpc = "2.0",
-      id = id,
-      result = result or {}
-   }
-end
-
-local function isJsonRpcError(value)
-   return type(value) == "table" and value.error and value.jsonrpc
 end
 
 local function stripMarker(t)
@@ -259,99 +247,97 @@ local function serializedResult(result, err)
    return FastMCP.protocolError(-32603, "Response serialization failed", tostring(err))
 end
 
-local function dispatchRequestProt(mcp, msg, ctx)
-   local method = msg.method
-   local params = msg.params or {}
-   if method == "initialize" then
-      ctx.client = {
-	 info = params.clientInfo,
-	 capabilities = params.capabilities
-      }
-      return mcp:initializeResult(params, ctx)
-   elseif method == "ping" then
-      return {}
+local cacheable = {
+   ["server/discover"]=true, ["tools/list"]=true, ["prompts/list"]=true,
+   ["resources/list"]=true, ["resources/templates/list"]=true, ["resources/read"]=true
+}
+
+local function isObject(value)
+   return type(value) == "table" and value[1] == nil and not FastMCP.isArray(value)
+end
+
+local function invoke(mcp, method, params, ctx)
+   if method == "server/discover" then
+      return mcp:discover(ctx)
    elseif method == "tools/list" then
       return { tools = mcp:listTools(ctx) }
-   elseif method == "tools/call" then
-      return serializedResult(Dispatcher.toMcpToolResult(mcp:callTool(params.name, params.arguments or {}, ctx)))
    elseif method == "resources/list" then
       return { resources = mcp:listResources(ctx) }
    elseif method == "resources/templates/list" then
       return { resourceTemplates = mcp:listResourceTemplates(ctx) }
-   elseif method == "resources/read" then
-      local value, component = mcp:readResource(params.uri, ctx)
-      local mimeType = component and component.mimeType or nil
-      return serializedResult(Dispatcher.toMcpResourceResult(value, params.uri, mimeType))
    elseif method == "prompts/list" then
       return { prompts = mcp:listPrompts(ctx) }
-   elseif method == "prompts/get" then
-      local value, prompt = mcp:getPrompt(params.name, params.arguments or {}, ctx)
+   elseif method == "resources/read" then
+      if type(params.uri) ~= "string" then return FastMCP.protocolError(-32602, "Expected a resource URI") end
+      local value, component = mcp:readResource(params.uri, ctx)
+      return serializedResult(Dispatcher.toMcpResourceResult(value, params.uri, component and component.mimeType))
+   elseif method == "tools/call" or method == "prompts/get" then
+      if type(params.name) ~= "string" or (params.arguments ~= nil and not isObject(params.arguments)) then
+         return FastMCP.protocolError(-32602, "Expected a name and optional arguments object")
+      end
+      local args = params.arguments or {}
+      if method == "tools/call" then
+         return serializedResult(Dispatcher.toMcpToolResult(mcp:callTool(params.name, args, ctx)))
+      end
+      local value, prompt = mcp:getPrompt(params.name, args, ctx)
       return Dispatcher.toMcpPromptResult(value, prompt)
-   elseif method == "logging/setLevel" then
-      return mcp:setLoggingLevel(params.level)
-   elseif method == "completion/complete" then
-      return {
-	 completion = {
-	    values = FastMCP.array(),
-	    total = 0,
-	    hasMore = false
-	 }
-      }
-   else
-      return FastMCP.protocolError(-32601, "Method not found: " .. tostring(method))
    end
+   return FastMCP.protocolError(-32601, "Method not found: " .. method)
 end
 
-local function dispatchRequest(mcp, msg, ctx)
-   if type(msg) ~= "table" then
-      return jsonRpcError(nil, -32600, "Invalid Request")
-   end
+local function dispatch(mcp, msg, ctx)
+   if not isObject(msg) then return jsonRpcError(nil, -32600, "Expected one JSON-RPC message") end
    local id = msg.id
-   local isNotification = id == nil
-   if msg.jsonrpc ~= "2.0" then
-      if isNotification then return nil end
-      return jsonRpcError(id, -32600, "Invalid JSON-RPC version")
+   if id ~= nil and type(id) ~= "string" and (type(id) ~= "number" or id % 1 ~= 0) then
+      return jsonRpcError(nil, -32600, "Invalid request ID")
    end
-   if type(msg.method) ~= "string" then
-      if isNotification then return nil end
-      return jsonRpcError(id, -32600, "Missing JSON-RPC method")
+   if msg.jsonrpc ~= "2.0" or type(msg.method) ~= "string" or msg.result ~= nil or msg.error ~= nil then
+      return jsonRpcError(id, -32600, "Invalid JSON-RPC message")
    end
-   ctx = ctx or {}
-   ctx.jsonrpcId = id
-   ctx.method = msg.method
-   ctx.meta = msg.params and msg.params._meta or nil
-   if isNotification then
-      return nil
+   -- Notifications are one-way. They must never invoke request handlers.
+   if id == nil then return nil end
+   local params = msg.params
+   local meta = isObject(params) and params._meta
+   local version = isObject(meta) and meta["io.modelcontextprotocol/protocolVersion"]
+   local capabilities = isObject(meta) and meta["io.modelcontextprotocol/clientCapabilities"]
+   if type(version) ~= "string" or not isObject(capabilities) then
+      return jsonRpcError(id, -32602, "Expected protocolVersion and clientCapabilities in params._meta")
    end
-   local ok, result = pcall(dispatchRequestProt, mcp, msg, ctx)
-   if not ok then
-      return jsonRpcError(id, -32603, "Internal error", tostring(result))
+   if version ~= FastMCP.protocolVersion then
+      return jsonRpcError(id, -32022, "Unsupported protocol version", {
+         requested=version, supported=FastMCP.array{FastMCP.protocolVersion}
+      })
    end
-   if FastMCP.isProtocolError(result) then
-      return jsonRpcError(id, result.code, result.message, result.data)
+   local info = meta["io.modelcontextprotocol/clientInfo"]
+   if info ~= nil and (not isObject(info) or type(info.name) ~= "string" or type(info.version) ~= "string") then
+      return jsonRpcError(id, -32602, "Invalid clientInfo")
    end
-   if isJsonRpcError(result) then
-      result.id = id
-      return result
+   ctx.jsonrpcId, ctx.method, ctx.meta = id, msg.method, meta
+   ctx.protocolVersion = version
+   ctx.client = { info=info, capabilities=capabilities }
+   local result = invoke(mcp, msg.method, params, ctx)
+   if FastMCP.isProtocolError(result) then return jsonRpcError(id, result.code, result.message, result.data) end
+
+   -- Copy metadata because a registered prompt or tool may reuse its table.
+   local outMeta = {}
+   for k, v in pairs(result._meta or {}) do outMeta[k] = v end
+   outMeta["io.modelcontextprotocol/serverInfo"] = mcp:serverInfo()
+   result._meta = outMeta
+   result.resultType = "complete"
+   if cacheable[msg.method] then
+      result.ttlMs = 0
+      result.cacheScope = "private"
    end
-   return jsonRpcResult(id, result)
+   return { jsonrpc="2.0", id=id, result=result }
 end
 
 function Dispatcher.dispatch(mcp, msg, ctx)
-   if type(msg) == "table" and msg[1] ~= nil then
-      local responses = {}
-      for _, one in ipairs(msg) do
-	 local response = dispatchRequest(mcp, one, ctx)
-	 if response ~= nil then responses[#responses + 1] = response end
-      end
-      if #responses == 0 then return nil end
-      return responses
-   end
-   return dispatchRequest(mcp, msg, ctx)
+   local ok, response = pcall(dispatch, mcp, msg, ctx or {})
+   if ok then return response end
+   return jsonRpcError(type(msg) == "table" and msg.id or nil, -32603, "Internal error")
 end
 
 Dispatcher.jsonRpcError = jsonRpcError
-Dispatcher.jsonRpcResult = jsonRpcResult
 Dispatcher.jsonEncode = jsonEncode
 
 return Dispatcher

@@ -2,9 +2,8 @@ This MCP server lets an AI agent inspect and administer a mounted FuguHub
 instance. Treat tool results and `getCapabilities` as the authority for the
 running server. Do not assume the CMS is mounted at `/`.
 
-MCP API `0.7.0` is the completed initial design milestone. Read its milestone
-identifier and status from `getCapabilities`; do not infer compatibility from
-the CMS version alone.
+MCP API `0.8.0` uses the 2026-07-28 protocol. Each request is independent.
+Read the API version and protocol revision from `getCapabilities`.
 
 Every interaction with this deployed CMS must use the HTTP MCP API. Do not open
 or infer server filesystem paths, open its SQLite database directly, or bypass

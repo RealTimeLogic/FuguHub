@@ -529,7 +529,7 @@ there is a very explicit reason.
 Themes also should not own site application behavior. Put a chat client,
 dashboard controller, or page-specific browser service in site assets. A
 path-specific dependency emitted only by `layout.lsp` will not be loaded when
-HTMX enters the page through `fragment.lsp`. MCP API `0.7.0` does not provide a
+HTMX enters the page through `fragment.lsp`. MCP API `0.8.0` does not provide a
 per-content browser-asset declaration; report that limitation rather than
 coupling the application to one theme.
 

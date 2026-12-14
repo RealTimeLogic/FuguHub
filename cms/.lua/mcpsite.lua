@@ -16,10 +16,7 @@ local destructiveAnnotations = { readOnlyHint = false, destructiveHint = true }
 local required = validation.required
 local slug = validation.slug
 
-local function exec(conn, sql)
-   local ok, err = conn:execute(sql)
-   if not ok then error(tostring(err), 2) end
-end
+local exec = db.execute
 
 local function termRow(conn, id)
    local row = db.one(conn, [[SELECT t.*,

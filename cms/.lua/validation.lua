@@ -2,12 +2,22 @@ local db = appreq "db"
 
 local M = {}
 
+-- Compare all bytes of both values. Absent or blank credentials cannot match.
+function M.secureEqual(a, b)
+   if type(a) ~= "string" or type(b) ~= "string" or a == "" or b == "" then return false end
+   local different = #a == #b and 0 or 1
+   for i = 1, math.max(#a, #b, 32) do
+      if (a:byte(i) or 0) ~= (b:byte(i) or 0) then different = different + 1 end
+   end
+   return different == 0
+end
+
 function M.fail(message)
    error({ cmsValidation = true, message = tostring(message) }, 2)
 end
 
 function M.trim(value)
-   return tostring(value or ""):gsub("^%s+", ""):gsub("%s+$", "")
+   return (tostring(value or ""):gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
 function M.required(value, label, maxLength)

@@ -1,16 +1,7 @@
-local function trim(value)
-   return tostring(value or ""):gsub("^%s+", ""):gsub("%s+$", "")
-end
-
-local function quote(value)
-   return luasql.quotestr(tostring(value or ""))
-end
-
-local function execute(conn, sql)
-   local result, err = conn:execute(sql)
-   if result == nil then error(tostring(err or "SQL execution failed"), 2) end
-   if type(result) == "userdata" and result.close then result:close() end
-end
+local db = app.appreq "db"
+local trim = (app.appreq "validation").trim
+local quote, execute = db.quote, db.execute
+local rows, one, sqlRow = db.readRows, db.readOne, db.one
 
 local function integer(value, minimum, maximum, label)
    value = tonumber(value)
@@ -18,38 +9,6 @@ local function integer(value, minimum, maximum, label)
       error(label .. " must be an integer from " .. minimum .. " to " .. maximum, 3)
    end
    return value
-end
-
-local function rows(ctx, sql)
-   local env, conn = ctx.db.openRead()
-   local ok, result = pcall(function()
-      local cursor, err = conn:execute(sql)
-      if not cursor then error(tostring(err or "SQL query failed"), 2) end
-      local values = {}
-      while true do
-         local row = cursor:fetch({}, "a")
-         if not row then break end
-         values[#values + 1] = row
-      end
-      cursor:close()
-      return values
-   end)
-   conn:close()
-   env:close()
-   if not ok then error(result, 2) end
-   return result
-end
-
-local function one(ctx, sql)
-   return rows(ctx, sql)[1]
-end
-
-local function sqlRow(conn, sql)
-   local cursor, err = conn:execute(sql)
-   if not cursor then error(tostring(err or "SQL query failed"), 2) end
-   local row = cursor:fetch({}, "a")
-   cursor:close()
-   return row
 end
 
 local function insertId(conn)

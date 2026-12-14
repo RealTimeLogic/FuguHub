@@ -291,11 +291,7 @@ local function api(env, mailer, identity)
          local listIds = decodeArray(data.list_ids, "list selection")
          local templateSource
          if data.template_id and data.template_id ~= "" then
-            local wanted = tonumber(data.template_id)
-            for _, template in ipairs(mailer.templates(true)) do
-               if template.id == wanted then templateSource = template.source break end
-            end
-            if not templateSource then error("Template not found", 2) end
+            templateSource = mailer.templateSource(data.template_id)
          end
          local job = mailer.createJob {
             sender = identity.currentUser(env), deliveryMode = data.delivery_mode,
@@ -311,11 +307,7 @@ local function api(env, mailer, identity)
        if data.action == "parse-eml" then
           local source = tostring(data.source or "")
           if source == "" and data.template_id and data.template_id ~= "" then
-             local wanted = tonumber(data.template_id)
-             for _, template in ipairs(mailer.templates(true)) do
-                if template.id == wanted then source = template.source break end
-             end
-             if source == "" then error("Template not found", 2) end
+             source = mailer.templateSource(data.template_id)
           end
           if source == "" or #source > 2097152 then
              error("A valid EML message is required", 2)

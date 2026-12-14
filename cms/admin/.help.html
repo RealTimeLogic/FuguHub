@@ -74,9 +74,9 @@ blank.</p>
 <p><code>/admin/users/</code> manages TPM-protected admin users. With no users, admin authentication is disabled. Adding the first user enables form authentication for the admin directory; removing every user disables it again.</p>
 
 <h2>MCP</h2>
-<p><code>/admin/mcp/</code> configures the bearer token for the mount-aware MCP Streamable HTTP endpoint at <code>/mcp/</code>. Use that exact directory URL in MCP Inspector, not <code>/mcp.lsp</code>. The endpoint is disabled until a token is saved.</p>
+<p><code>/admin/mcp/</code> configures the bearer token for the mount-aware MCP 2026-07-28 Streamable HTTP endpoint at <code>/mcp/</code>. Use that exact directory URL in MCP Inspector, not <code>/mcp.lsp</code>. The endpoint is disabled until a token is saved.</p>
 <ul>
-<li>The token is encrypted in SQLite with a TPM-derived key and is never displayed after saving.</li>
+<li>FuguHub uses the configured secret storage mode for the token. The admin page never displays the saved token.</li>
 <li>MCP content creation and copying default to drafts. Ordinary updates preserve status; publishing and unpublishing use an explicit status operation.</li>
 <li>The MCP server publishes capability details, guides, examples, workflow prompts, and safe operational diagnostics in addition to administration tools.</li>
 <li>Selected pages and posts can be transferred between CMS servers using one-time ZIP snapshots. Transfers include content metadata and taxonomy assignments.</li>

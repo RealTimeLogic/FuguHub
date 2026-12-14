@@ -1,39 +1,8 @@
 local M = {}
 
-local function trim(value)
-   return tostring(value or ""):gsub("^%s+", ""):gsub("%s+$", "")
-end
-
-local function quote(value)
-   return luasql.quotestr(tostring(value or ""))
-end
-
-local function execute(conn, sql)
-   local result, err = conn:execute(sql)
-   if result == nil then error(tostring(err or "SQL execution failed"), 2) end
-   if type(result) == "userdata" and result.close then result:close() end
-   return result
-end
-
-local function readRows(ctx, sql)
-   local env, conn = ctx.db.openRead()
-   local ok, result = pcall(function()
-      local cursor, err = conn:execute(sql)
-      if not cursor then error(tostring(err or "SQL query failed"), 2) end
-      local rows = {}
-      while true do
-         local row = cursor:fetch({}, "a")
-         if not row then break end
-         rows[#rows + 1] = row
-      end
-      cursor:close()
-      return rows
-   end)
-   conn:close()
-   env:close()
-   if not ok then error(result, 2) end
-   return result
-end
+local db = appreq "db"
+local trim = (appreq "validation").trim
+local quote, execute, readRows = db.quote, db.execute, db.readRows
 
 local function copyArray(values)
    local result = {}

@@ -126,7 +126,7 @@ when changing computers. For shared-identity hosting, use the
 
 ## Build Your Site with AI
 
-Connect an MCP-capable AI client using the
+Connect an AI client that supports MCP 2026-07-28 over Streamable HTTP using the
 [MCP setup instructions](docs/FuguHub-User-Manual.md#mcp-setup), which also cover
 the built-in guides and local project template. Start by asking the agent to
 draft a page and show you its preview. Review its work before publishing,

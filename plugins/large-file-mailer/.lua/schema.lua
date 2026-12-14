@@ -21,11 +21,7 @@ local MAILER_JOBS_DEFINITION = [[(
    require_contact_password INTEGER NOT NULL DEFAULT 0
 )]]
 
-local function execute(conn, sql)
-   local result, err = conn:execute(sql)
-   if result == nil then error(tostring(err or "SQL execution failed"), 2) end
-   if type(result) == "userdata" and result.close then result:close() end
-end
+local execute = (app.appreq "db").execute
 
 local function hasColumn(conn, tableName, columnName)
    local cursor, err = conn:execute("PRAGMA table_info(" .. tableName .. ")")
@@ -266,6 +262,10 @@ CREATE TABLE IF NOT EXISTS mailer_download_stats (
 CREATE INDEX IF NOT EXISTS mailer_recipient_queue
 ON mailer_job_recipients(status,next_attempt_at,lease_until)
 ]] )
+      execute(conn, [[
+CREATE INDEX IF NOT EXISTS mailer_job_status
+ON mailer_job_recipients(job_id,status)
+]])
       execute(conn, [[
 CREATE INDEX IF NOT EXISTS mailer_grant_expiry
 ON mailer_download_grants(token_hash,expires_at,revoked_at)

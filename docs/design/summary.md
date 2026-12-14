@@ -90,8 +90,9 @@ For a normal public request:
    and theme model.
 7. The theme renders `page.lsp`, `post.lsp`, `archive.lsp`, `fragment.lsp`, or
    `not-found.lsp` as appropriate.
-8. `renderer.renderBody()` writes trusted HTML directly or compiles and runs
-   database LSP with `ba.parselsp()` in the active request environment.
+8. `renderer.renderBody()` writes trusted HTML directly or executes a compiled
+   database LSP function with the current request environment. It parses and
+   compiles the body on a cache miss.
 9. `response:setresponse()` supplies negotiated compression when the client
    supports deflate. Headers and validators distinguish full and HTMX fragment
    variants.
@@ -143,8 +144,9 @@ unsupported because they bypass invalidation.
 
 Posts store only their article path. `blog_base_path` is prepended at routing
 time, allowing the public blog base to change without rewriting post rows.
-Menus and redirects whose URLs use the old base are rebased by the settings
-mutation.
+The settings mutation updates linked menu items and matching post URLs in
+menus and redirects. Each row changes once, even when the new blog base is
+nested under the old one.
 
 ## Authentication And Multi-Domain Ownership
 
@@ -178,6 +180,11 @@ Content creation defaults to draft; publication, executable content,
 destructive operations, theme activation, and conflicting transfers require
 the explicit confirmations declared by the tools.
 
+`mcpfiles.lua` handles bounded reads, digests, temporary uploads and downloads
+for content, assets and themes. The owning tool validates the ticket and
+consumes it before streaming. The download helper closes the file and removes
+the snapshot on success, a short read or a client disconnect.
+
 When changing MCP behavior:
 
 1. Preserve the endpoint and bearer-token contract.
@@ -202,20 +209,30 @@ plugin-private modules through global `require`.
 The Large File Mailer keeps settings validation, persistence, and SMTP secrets
 in `plugins/large-file-mailer/.lua/settings.lua`; contact, CSV, and list operations
 live in `contacts.lua`. These private modules share stateless helpers in
-`util.lua`. The service composes their existing public methods and owns delivery
-scheduling and public recipient workflows. Settings replace the service's
-in-memory snapshot only after a successful save.
+`util.lua`, which reuses the CMS database and validation helpers. The service
+schedules deliveries and updates the recipient and job together in a single
+transaction. Late SMTP results cannot reopen a cancelled job. Settings replace
+the service's in-memory snapshot only after a successful save.
 
 ## Validation
 
-Run the complete harness from the repository root:
+From the repository root on Windows, build both archives and run the focused
+checks with Mako and Python on the path.
+
+```powershell
+.\create-deploy.cmd
+.\create-core-deploy.cmd
+mako tools/test-core.lua
+python tools/test-mcp.py
+```
+
+If the local integration harness is installed, run it from the same directory.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\run.ps1
 ```
 
-For request-path or packaging changes, also build both deployment variants and
-exercise the stress harness when performance can be affected. Tests must cover
+Exercise the stress harness when performance can be affected. Tests must cover
 root and named mounts, HTML and LSP, full and HTMX responses, authentication,
 CSRF, SQLite restart/ownership, theme and asset ZIPs, plugins, MCP, compression,
 and browser cache revalidation as applicable.

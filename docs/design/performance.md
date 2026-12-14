@@ -46,14 +46,17 @@ The content LRU is bounded to 128 rows and approximately 4 MiB of row strings.
 Rows larger than the byte limit are not retained. Misses are not cached, so
 arbitrary 404 traffic cannot grow the cache.
 
-Content rows are cached before `contentpath.decorate()` clones them. Request
-rendering may therefore add model fields without mutating the shared cached
-row. The cache stores source data only: HTML is still rendered and compressed
-per request, and database LSP still executes per request.
+The CMS calls `contentpath.decorate()` once when loading each published row.
+Each request receives a shallow copy so it can add model fields safely. A
+doubly linked list keeps cache hits and evictions constant time per entry.
+
+The renderer caches compiled LSP functions by content ID and checks the body
+before reuse. Each call receives its own request environment. Rendering and
+compression still run per request.
 
 ## Invalidation
 
-`app.invalidateRuntime()` clears page tables, parsed-LSP state, and all read
+`app.invalidateRuntime()` clears page tables, compiled LSP functions, and all read
 caches, then advances the presentation revision used by ETags. Admin, MCP,
 settings, theme, and assets-restart mutations use this hook.
 

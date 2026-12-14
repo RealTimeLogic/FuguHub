@@ -207,7 +207,7 @@ Do not add a path-specific theme condition to load one page's application:
 
 This also breaks HTMX entry from another page because the full
 `templates/layout.lsp` is not rerendered when `templates/fragment.lsp` is
-swapped. FuguHub MCP API `0.7.0` does not expose a per-content asset declaration
+swapped. FuguHub MCP API `0.8.0` does not expose a per-content asset declaration
 that manages browser dependencies across swaps. If the requested application
 needs that facility, report the limitation instead of hiding it in a theme.
 

@@ -191,11 +191,11 @@ render_mode = 'lsp'
 
 For these pages, the CMS engine:
 
-1. Reads the content row from SQLite.
-2. Parses `body_html` with `ba.parselsp()`.
-3. Compiles the generated Lua with `load(...)`.
-4. Executes it inside the current request `_ENV`.
-5. Passes the active public app table as the `app` argument.
+1. Reads the content row from the published-content cache or SQLite.
+2. Reuses the compiled function when the body is unchanged. On a cache miss,
+   the CMS parses `body_html` with `ba.parselsp()` and compiles it with `load`.
+3. Calls the function for every request with that request's `_ENV` and the
+   active public app table.
 
 The LSP call shape is:
 

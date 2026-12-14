@@ -33,17 +33,7 @@ local function fileRootLabel(files)
       tostring(location.path or "/")
 end
 
-local function secureEqual(a, b)
-   a, b = tostring(a or ""), tostring(b or "")
-   local length = math.max(#a, #b, 32)
-   local different = #a == #b and 0 or 1
-   for index = 1, length do
-      if (a:byte(index) or 0) ~= (b:byte(index) or 0) then
-         different = different + 1
-      end
-   end
-   return different == 0
-end
+local secureEqual = (app.appreq "validation").secureEqual
 
 local function resolveFileServicesPath(files, path)
    local value = trim(path)
@@ -58,8 +48,7 @@ local function resolveFileServicesPath(files, path)
    if urlPath:find("?", 1, true) or urlPath:find("#", 1, true) then
       error("File Services URLs cannot contain a query or fragment", 2)
    end
-   local lowerPath = urlPath:lower()
-   if lowerPath:find("%%2f", 1, true) or lowerPath:find("%%5c", 1, true) then
+   if urlPath:find("%%2[fF]") or urlPath:find("%%5[cC]") then
       error("File Services URLs cannot contain encoded path separators", 2)
    end
    local location = files.location and files.location() or nil
@@ -144,6 +133,24 @@ local function absoluteUrl(settings, pluginApp, path)
    return settings.publicBaseUrl .. pluginApp.url(path)
 end
 
+local function selectedIds(input)
+   local function unique(values, label)
+      local ids, seen = {}, {}
+      for _, value in ipairs(values or {}) do
+         local id = integer(value, 1, 9007199254740991, label)
+         if not seen[id] then
+            seen[id] = true
+            ids[#ids + 1] = id
+         end
+      end
+      return ids
+   end
+   local contacts, lists = unique(input.contactIds, "Contact ID"), unique(input.listIds, "List ID")
+   if #contacts > 1000 then error("Too many individual contacts selected", 2) end
+   if #lists > 100 then error("Too many recipient lists selected", 2) end
+   return contacts, lists
+end
+
 function M.start(ctx, identity, files, pluginApp)
    local settings = settingsModule.load(ctx)
    local service = {}
@@ -185,18 +192,24 @@ function M.start(ctx, identity, files, pluginApp)
       return settingsModule.decrypt(ctx, encoded)
    end
 
+   function service.templateSource(id)
+      id = integer(id, 1, 9007199254740991, "Template ID")
+      local row = one(ctx, "SELECT eml_source FROM mailer_templates WHERE id=" .. id)
+      if not row then error("Template not found", 2) end
+      return row.eml_source
+   end
+
    function service.templates(includeSource)
       local values = {}
-      for _, row in ipairs(rows(ctx, [[
-SELECT id,name,eml_source,revision,created_at,updated_at
-FROM mailer_templates ORDER BY name
-]])) do
+      local source = includeSource ~= false and ",eml_source" or ""
+      for _, row in ipairs(rows(ctx, "SELECT id,name,revision,created_at,updated_at" ..
+         source .. " FROM mailer_templates ORDER BY name")) do
          local value = {
             id = tonumber(row.id), name = row.name,
             revision = tonumber(row.revision), createdAt = tonumber(row.created_at),
             updatedAt = tonumber(row.updated_at)
          }
-         if includeSource ~= false then value.source = row.eml_source end
+         value.source = row.eml_source
          values[#values + 1] = value
       end
       return values
@@ -217,6 +230,9 @@ FROM mailer_templates ORDER BY name
 UPDATE mailer_templates SET name=%s,eml_source=%s,revision=revision+1,updated_at=%d
 WHERE id=%d
 ]], quote(name), quote(source), now, id))
+            if tonumber(sqlRow(conn, "SELECT changes() AS n").n) == 0 then
+               error("Template not found", 2)
+            end
          else
             execute(conn, string.format([[
 INSERT INTO mailer_templates(name,eml_source,revision,created_at,updated_at)
@@ -368,24 +384,7 @@ GROUP BY j.id
             contactId = tonumber(recipient.contactId)
          }
       end
-      local contactIds, contactSeen = {}, {}
-      for _, value in ipairs(input.contactIds or {}) do
-         local contactId = integer(value, 1, 9007199254740991, "Contact ID")
-         if not contactSeen[contactId] then
-            contactSeen[contactId] = true
-            contactIds[#contactIds + 1] = contactId
-         end
-      end
-      local listIds, listSeen = {}, {}
-      for _, value in ipairs(input.listIds or {}) do
-         local listId = integer(value, 1, 9007199254740991, "List ID")
-         if not listSeen[listId] then
-            listSeen[listId] = true
-            listIds[#listIds + 1] = listId
-         end
-      end
-      if #contactIds > 1000 then error("Too many individual contacts selected", 2) end
-      if #listIds > 100 then error("Too many recipient lists selected", 2) end
+      local contactIds, listIds = selectedIds(input)
       if #recipients == 0 and #contactIds == 0 and #listIds == 0 then
          error("At least one recipient or recipient list is required", 2)
       end
@@ -528,24 +527,7 @@ INSERT INTO mailer_job_files(
       if #textBody > 1048576 or #htmlBody > 1048576 then
          error("Message body is too large", 2)
       end
-      local contactIds, contactSeen = {}, {}
-      for _, value in ipairs(input.contactIds or {}) do
-         local contactId = integer(value, 1, 9007199254740991, "Contact ID")
-         if not contactSeen[contactId] then
-            contactSeen[contactId] = true
-            contactIds[#contactIds + 1] = contactId
-         end
-      end
-      local listIds, listSeen = {}, {}
-      for _, value in ipairs(input.listIds or {}) do
-         local listId = integer(value, 1, 9007199254740991, "List ID")
-         if not listSeen[listId] then
-            listSeen[listId] = true
-            listIds[#listIds + 1] = listId
-         end
-      end
-      if #contactIds > 1000 then error("Too many individual contacts selected", 2) end
-      if #listIds > 100 then error("Too many recipient lists selected", 2) end
+      local contactIds, listIds = selectedIds(input)
       if #contactIds == 0 and #listIds == 0 then
          error("Select contacts or recipient lists", 2)
       end
@@ -825,23 +807,6 @@ WHERE id=%d
       return claimed
    end
 
-   local function refreshJob(jobId)
-      local counts = one(ctx, string.format([[
-SELECT
- SUM(CASE WHEN status IN ('pending','sending','retry') THEN 1 ELSE 0 END) AS active,
- SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) AS sent
-FROM mailer_job_recipients WHERE job_id=%d
-]], tonumber(jobId)))
-      local active = tonumber(counts and counts.active or 0) or 0
-      local sent = tonumber(counts and counts.sent or 0) or 0
-      if active > 0 then return end
-      ctx.db.writeSync(function(conn)
-         execute(conn, string.format(
-            "UPDATE mailer_jobs SET status=%s,completed_at=%d WHERE id=%d",
-            quote(sent > 0 and "completed" or "failed"), os.time(), tonumber(jobId)))
-      end)
-   end
-
    local function finishRecipient(recipient, ok, err)
       local now = os.time()
       local errorText = tostring(err or "Delivery failed")
@@ -852,30 +817,37 @@ FROM mailer_job_recipients WHERE job_id=%d
       local retry = not ok and not permanent and
          tonumber(recipient.attempts) < settings.maxAttempts
       ctx.db.writeSync(function(conn)
+         local jobId = tonumber(recipient.job_id)
+         local change
          if ok then
-            execute(conn, string.format([[
-UPDATE mailer_job_recipients
-SET status='sent',lease_until=NULL,next_attempt_at=NULL,last_error=NULL,sent_at=%d
-WHERE id=%d
-]], now, tonumber(recipient.id)))
+            change = "status='sent',last_error=NULL,next_attempt_at=NULL,sent_at=" .. now
          elseif retry then
             local delay = settings.retryBase * 2 ^ math.max(0, recipient.attempts - 1)
-            execute(conn, string.format([[
-UPDATE mailer_job_recipients
-SET status='retry',lease_until=NULL,next_attempt_at=%d,last_error=%s
-WHERE id=%d
-]], now + delay, quote(errorText), tonumber(recipient.id)))
-            execute(conn, "UPDATE mailer_jobs SET status='retry' WHERE id=" ..
-               tonumber(recipient.job_id))
+            change = string.format("status='retry',next_attempt_at=%d,last_error=%s",
+               now + delay, quote(errorText))
          else
+            change = "status='failed',next_attempt_at=NULL,last_error=" .. quote(errorText)
+         end
+         -- A cancellation or unsubscribe may have committed during SMTP delivery.
+         execute(conn, string.format([[
+UPDATE mailer_job_recipients SET lease_until=NULL,%s
+WHERE id=%d AND job_id=%d AND status='sending' AND attempts=%d
+]], change, tonumber(recipient.id), jobId, recipient.attempts))
+         if tonumber(sqlRow(conn, "SELECT changes() AS n").n) == 0 then return end
+         if retry then
+            execute(conn, "UPDATE mailer_jobs SET status='retry' WHERE status='sending' AND id=" .. jobId)
+         else
+            -- Commit the final recipient and job together. Stop at the first active row.
             execute(conn, string.format([[
-UPDATE mailer_job_recipients
-SET status='failed',lease_until=NULL,next_attempt_at=NULL,last_error=%s
-WHERE id=%d
-]], quote(errorText), tonumber(recipient.id)))
+UPDATE mailer_jobs SET completed_at=%d, status=CASE WHEN EXISTS (
+   SELECT 1 FROM mailer_job_recipients WHERE job_id=%d AND status='sent'
+) THEN 'completed' ELSE 'failed' END
+WHERE id=%d AND status='sending' AND NOT EXISTS (
+   SELECT 1 FROM mailer_job_recipients WHERE job_id=%d AND status IN ('pending','sending','retry')
+)
+]], now, jobId, jobId, jobId))
          end
       end)
-      refreshJob(recipient.job_id)
    end
 
    local function createInvitationLink(recipient)
@@ -917,8 +889,8 @@ VALUES(%d,%s,%d)
    end
 
    local function sendRecipient(recipient)
-      local jobFiles = rows(ctx, "SELECT * FROM mailer_job_files WHERE job_id=" ..
-         tonumber(recipient.job_id) .. " ORDER BY id")
+      local jobFiles = recipient.delivery_mode == "email" and {} or
+         rows(ctx, "SELECT * FROM mailer_job_files WHERE job_id=" .. tonumber(recipient.job_id) .. " ORDER BY id")
       local opened, attachments = {}, {}
       local function closeFiles()
          for _, file in ipairs(opened) do pcall(function() file:close() end) end
@@ -1049,14 +1021,16 @@ VALUES(%d,%s,%d)
 
    function service.queueJob(id)
       id = integer(id, 1, 9007199254740991, "Job ID")
-      local job = one(ctx, "SELECT status FROM mailer_jobs WHERE id=" .. id)
-      if not job then return nil, "Job not found" end
-      if job.status ~= "draft" then return nil, "Only draft jobs can be queued" end
-      ctx.db.writeSync(function(conn)
+      local queued, err = ctx.db.writeSync(function(conn)
+         local job = sqlRow(conn, "SELECT status FROM mailer_jobs WHERE id=" .. id)
+         if not job then return nil, "Job not found" end
+         if job.status ~= "draft" then return nil, "Only draft jobs can be queued" end
          execute(conn, string.format(
             "UPDATE mailer_jobs SET status='queued',queued_at=%d WHERE id=%d",
             os.time(), id))
+         return true
       end)
+      if not queued then return nil, err end
       schedule(1)
       return jobSummary(id)
    end

@@ -2,11 +2,6 @@ local db = appreq "db"
 
 local M = {}
 
-local function optionValue(app, key)
-   local row = db.readOne(app, "SELECT value FROM options WHERE key=" .. db.quote(key))
-   return row and row.value or nil
-end
-
 local function normalizePath(path, default)
    path = tostring(path or ""):gsub("^%s+", ""):gsub("%s+$", "")
    if path == "" then path = default or "/" end
@@ -16,37 +11,37 @@ local function normalizePath(path, default)
    return path
 end
 
-local function postPublicPath(basePath, storedPath)
-   return normalizePath(basePath .. tostring(storedPath or ""):gsub("^/+", ""))
-end
-
 local function rebasePostReferences(conn, oldBasePath, newBasePath)
    if oldBasePath == newBasePath then return end
-   for _, row in ipairs(db.rows(conn,
-      "SELECT id,path FROM content WHERE type='post' ORDER BY id")) do
-      local oldPath = postPublicPath(oldBasePath, row.path)
-      local newPath = postPublicPath(newBasePath, row.path)
-      local ok, err = conn:execute("UPDATE menu_items SET url=" .. db.quote(newPath) ..
-         " WHERE content_id=" .. tonumber(row.id) .. " OR url=" .. db.quote(oldPath))
-      if not ok then error("Updating post menu URLs failed: " .. tostring(err), 2) end
-      ok, err = conn:execute("UPDATE redirects SET to_path=" .. db.quote(newPath) ..
-         " WHERE to_path=" .. db.quote(oldPath))
-      if not ok then error("Updating post redirect targets failed: " .. tostring(err), 2) end
-   end
+   -- Stored paths start with '/'. Update each row once, even if a new URL
+   -- is also the old URL of another post. A linked post takes precedence.
+   local old = db.quote(oldBasePath:sub(1, -2))
+   local new = db.quote(newBasePath:sub(1, -2))
+   local oldUrls = "(SELECT " .. old .. "||path FROM content WHERE type='post')"
+   local start = "length(" .. old .. ")+1"
+   db.execute(conn, string.format([[UPDATE menu_items SET url=%s||COALESCE(
+      (SELECT path FROM content WHERE id=menu_items.content_id AND type='post'),
+      substr(url,%s)) WHERE content_id IN (SELECT id FROM content WHERE type='post')
+      OR url IN %s]], new, start, oldUrls))
+   db.execute(conn, string.format([[UPDATE redirects SET to_path=%s||substr(to_path,%s)
+      WHERE to_path IN %s]], new, start, oldUrls))
 end
 
-function M.normalizePath(path, default)
-   return normalizePath(path, default)
-end
+M.normalizePath = normalizePath
 
 function M.load(app)
-   app.settings = app.settings or {}
-   app.settings.htmxEnabled = optionValue(app, "htmx_enabled") == "1"
-   app.settings.smqEnabled = app.settings.htmxEnabled and
-      optionValue(app, "smq_enabled") == "1"
-   app.settings.blogBasePath = normalizePath(optionValue(app, "blog_base_path"), "/blog/")
-   app.settings.notFoundEnabled = optionValue(app, "not_found_enabled") == "1"
-   app.settings.notFoundPath = normalizePath(optionValue(app, "not_found_path"), "/404/")
+   local values = {}
+   for _, row in ipairs(db.readRows(app, [[SELECT key,value FROM options WHERE key IN
+      ('htmx_enabled','smq_enabled','blog_base_path','not_found_enabled','not_found_path')]])) do
+      values[row.key] = row.value
+   end
+   local settings = app.settings or {}
+   settings.htmxEnabled = values.htmx_enabled == "1"
+   settings.smqEnabled = settings.htmxEnabled and values.smq_enabled == "1"
+   settings.blogBasePath = normalizePath(values.blog_base_path, "/blog/")
+   settings.notFoundEnabled = values.not_found_enabled == "1"
+   settings.notFoundPath = normalizePath(values.not_found_path, "/404/")
+   app.settings = settings
    return app.settings
 end
 
@@ -118,22 +113,11 @@ function M.update(app, values)
    local notFoundPath = normalizePath(values.notFoundPath, M.notFoundPath(app))
    db.withWrite(app, function(conn)
       rebasePostReferences(conn, oldBlogBasePath, blogBasePath)
-      local statements = {
-         "INSERT OR REPLACE INTO options(key,value) VALUES('htmx_enabled'," ..
-            db.quote(htmxEnabled and "1" or "0") .. ")",
-         "INSERT OR REPLACE INTO options(key,value) VALUES('smq_enabled'," ..
-            db.quote(smqEnabled and "1" or "0") .. ")",
-         "INSERT OR REPLACE INTO options(key,value) VALUES('blog_base_path'," ..
-            db.quote(blogBasePath) .. ")",
-         "INSERT OR REPLACE INTO options(key,value) VALUES('not_found_enabled'," ..
-            db.quote(notFoundEnabled and "1" or "0") .. ")",
-         "INSERT OR REPLACE INTO options(key,value) VALUES('not_found_path'," ..
-            db.quote(notFoundPath) .. ")"
-      }
-      for _, sql in ipairs(statements) do
-         local ok, err = conn:execute(sql)
-         if not ok then error(tostring(err), 2) end
-      end
+      db.execute(conn, string.format([[INSERT OR REPLACE INTO options(key,value) VALUES
+         ('htmx_enabled','%d'),('smq_enabled','%d'),('blog_base_path',%s),
+         ('not_found_enabled','%d'),('not_found_path',%s)]],
+         htmxEnabled and 1 or 0, smqEnabled and 1 or 0, db.quote(blogBasePath),
+         notFoundEnabled and 1 or 0, db.quote(notFoundPath)))
    end)
    app.settings = {
       htmxEnabled = htmxEnabled == true,

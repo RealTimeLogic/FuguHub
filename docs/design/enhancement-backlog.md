@@ -47,8 +47,8 @@ capabilities, embedded guidance, tests, and compatibility behavior together.
 
 ## Runtime Trace Attribution
 
-Runtime trace uses a bounded server-global BAS buffer, streams
-`notifications/message`, and exposes destructive `readRuntimeTrace`. Messages
+The `readRuntimeTrace` tool reads and clears the bounded server-global
+BAS trace buffer. Messages
 cannot be reliably assigned to one CMS instance and are not redacted by the
 CMS.
 

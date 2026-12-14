@@ -1,3 +1,4 @@
+local db = appreq "db"
 local rw = require "rwfile"
 
 local M = {}
@@ -7,12 +8,7 @@ local KEY = "makocms-identity"
 local LEGACY_IDENTITY_FILE = "plugins/identity-access/users.encrypted"
 local LEGACY_ADMIN_FILE = "admin-users.encrypted"
 
-local function execute(conn, sql)
-   local result, err = conn:execute(sql)
-   if result == nil then error(tostring(err or "SQL execution failed"), 2) end
-   if type(result) == "userdata" and result.close then result:close() end
-   return result
-end
+local execute = db.execute
 
 local function newTju(app, encrypted)
    local tju = app.secretStore.jsonuser(KEY)
@@ -26,19 +22,7 @@ local function newTju(app, encrypted)
 end
 
 local function readCredentialRow(app)
-   local env, conn = app.db.openRead()
-   local ok, row = pcall(function()
-      local cursor, err = conn:execute(
-         "SELECT encrypted_base64 FROM identity_credentials WHERE id=1")
-      if not cursor then error(tostring(err or "Credential query failed"), 2) end
-      local value = cursor:fetch({}, "a")
-      cursor:close()
-      return value
-   end)
-   conn:close()
-   env:close()
-   if not ok then error(row, 2) end
-   return row
+   return db.readOne(app, "SELECT encrypted_base64 FROM identity_credentials WHERE id=1")
 end
 
 local function legacyTju(app, path, key)
@@ -60,14 +44,8 @@ local function legacyTju(app, path, key)
 end
 
 local function profile(conn, username)
-   local cursor, err = conn:execute(
-      "SELECT display_name,email,disabled,max_users,recycle,inactive," ..
-      "created_at,updated_at FROM identity_profiles WHERE username=" ..
-      luasql.quotestr(username))
-   if not cursor then error(tostring(err or "Profile query failed"), 2) end
-   local row = cursor:fetch({}, "a")
-   cursor:close()
-   return row
+   return db.one(conn, "SELECT display_name,email,disabled,max_users,recycle,inactive," ..
+      "created_at,updated_at FROM identity_profiles WHERE username=" .. db.quote(username))
 end
 
 local function roles(conn, username)

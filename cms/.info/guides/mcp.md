@@ -20,8 +20,8 @@ data model, call `getGuide` with `id="database"`.
 
 ## API Milestone
 
-MCP API `0.7.0` is the completed initial MCP design milestone. Its capability
-identifier is `mcp-api-0.7.0`. `getCapabilities` reports the exact API version,
+MCP API `0.8.0` uses stateless MCP 2026-07-28. Its capability
+identifier is `mcp-api-0.8.0`. `getCapabilities` reports the exact API version,
 milestone status, and milestone date; use those fields instead of inferring MCP
 compatibility from the CMS engine version.
 
@@ -38,10 +38,10 @@ requires a new `mcpApiVersion`.
 ## Connect And Discover
 
 An administrator saves a bearer token at `/admin/mcp/`. The server is disabled
-until the token exists. The token is AES-GCM encrypted in the SQLite `options`
-table. New installations derive its key from the portable
-`data/<database-name>.secrets.key` file; device-bound installations use the
-Mako TPM device key. The token is never returned by MCP.
+until the token exists. By default, FuguHub encrypts the token in SQLite
+with AES-GCM using a key derived from the portable
+`data/<database-name>.secrets.key` file. Device-bound installations use
+the Mako TPM device key. MCP never returns the token.
 
 The mount-aware endpoint is `<cms-base>/mcp/`:
 
@@ -51,8 +51,10 @@ http://localhost/mybase/mcp/
 ```
 
 Use this directory endpoint exactly. There is no `mcp.lsp` alias. Send the token
-only as `Authorization: Bearer <token>`, initialize Streamable HTTP, and retain
-the returned `MCP-Session-Id`.
+as `Authorization: Bearer <token>` on every MCP POST. Use a client that supports
+MCP 2026-07-28. Each request carries its protocol version, method, applicable
+name header and client metadata. Discovery with `server/discover` is optional.
+Calls do not require a handshake or a session ID.
 
 Call `getCapabilities` first when a task depends on available modules, limits,
 operation classes, supported values, mount paths, or archive compatibility.
@@ -300,8 +302,8 @@ is not implemented.
 ## Runtime Trace
 
 `readRuntimeTrace` follows the LSP-Claw behavior: it returns and clears a
-bounded server-global BAS trace buffer. Live Streamable HTTP clients may also
-receive `notifications/message` events with `logger="trace"`.
+bounded server-global BAS trace buffer. Call it after the operation you want
+to inspect.
 
 Trace output is not reliably attributable to one CMS app and is not filtered
 or redacted by FuguHub. Do not print secrets from application code.
@@ -363,13 +365,14 @@ unavailable. Do not emulate them with unsafe workarounds:
 
 ## Validation
 
-Run:
+After building both CMS editions, run the packaged MCP checks with
+`python tools/test-mcp.py`. For full local integration coverage, run
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\run.ps1
 ```
 
-The suite validates root and named mounts, initialization instructions,
+The suite validates root and named mounts, discovery instructions,
 milestone capability metadata, guides/resources/prompts, content lifecycle and
 concurrency, pagination/search/validation/copy/delete, taxonomy, menus,
 redirects, settings,

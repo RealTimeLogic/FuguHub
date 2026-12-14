@@ -3,13 +3,7 @@ local schema = appreq "schema"
 
 local M = {}
 
-local function exec(conn, sql)
-   local ok, err = conn:execute(sql)
-   if not ok then
-      error(err, 2)
-   end
-   return ok
-end
+local exec = db.execute
 
 local function hasColumn(conn, tableName, columnName)
    for _, row in ipairs(db.rows(conn, "PRAGMA table_info(" .. tableName .. ")")) do

@@ -328,16 +328,18 @@ function M.contentRows(app, filterType, query, pageNumber)
          "(instr(lower(title),lower(" .. quote(query) .. "))>0 OR " ..
          "instr(lower(path),lower(" .. quote(query) .. "))>0)"
    end
-   local total = tonumber(db.readOne(app, "SELECT COUNT(*) AS count FROM content" .. where).count)
-   local pages = math.max(1, math.ceil(total / 50))
-   pageNumber = math.max(1, math.min(pages, math.floor(tonumber(pageNumber) or 1)))
-   local rows = db.readRows(app,
-      "SELECT id,type,path,title,render_mode,status,updated_at,cache_policy FROM content" ..
-      where .. " ORDER BY type,path LIMIT 50 OFFSET " .. ((pageNumber - 1) * 50))
-   for _, row in ipairs(rows) do
-      row.public_path = assert(contentpath.publicPath(app, row.type, row.path))
-   end
-   return rows, filterType, { page = pageNumber, pages = pages, total = total, query = query }
+   return db.withRead(app, function(conn)
+      local total = tonumber(db.one(conn, "SELECT COUNT(*) AS count FROM content" .. where).count)
+      local pages = math.max(1, math.ceil(total / 50))
+      pageNumber = math.max(1, math.min(pages, math.floor(tonumber(pageNumber) or 1)))
+      local rows = db.rows(conn,
+         "SELECT id,type,path,title,render_mode,status,updated_at,cache_policy FROM content" ..
+         where .. " ORDER BY type,path LIMIT 50 OFFSET " .. ((pageNumber - 1) * 50))
+      for _, row in ipairs(rows) do
+         row.public_path = assert(contentpath.publicPath(app, row.type, row.path))
+      end
+      return rows, filterType, { page = pageNumber, pages = pages, total = total, query = query }
+   end)
 end
 
 function M.contentRow(app, id)
@@ -681,7 +683,7 @@ end
 local function previewContent(_ENV, app)
    local id = tonumber(postData(_ENV).id)
    if not id then return _ENV.response:senderror(400, "Missing content id") end
-   local row = db.readOne(app, "SELECT * FROM content WHERE id=" .. id)
+   local row = db.readOne(app, "SELECT type,path FROM content WHERE id=" .. id)
    if not row then return _ENV.response:senderror(404, "Content not found") end
    local publicPath = assert(contentpath.publicPath(app, row.type, row.path))
    return redirect(_ENV, app, publicPath .. "?cms-preview=" .. id)

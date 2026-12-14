@@ -19,7 +19,6 @@ local function contentCache(app)
          entries = {},
          count = 0,
          bytes = 0,
-         tick = 0,
          maxEntries = tonumber(app.contentCacheMaxEntries) or 128,
          maxBytes = tonumber(app.contentCacheMaxBytes) or 4 * 1024 * 1024,
       }
@@ -28,53 +27,49 @@ local function contentCache(app)
    return cache
 end
 
-local function cachedRow(app, path)
-   local cache = contentCache(app)
-   local entry = cache.entries[path]
-   if not entry then return nil end
-   cache.tick = cache.tick + 1
-   entry.used = cache.tick
-   return entry.row
+-- Oldest first. Reuse an entry on a hit instead of scanning all cached
+-- paths on every eviction. Keep request-specific fields off the shared row.
+local function unlink(cache, entry)
+   if entry.prev then entry.prev.next = entry.next else cache.first = entry.next end
+   if entry.next then entry.next.prev = entry.prev else cache.last = entry.prev end
 end
 
-local function cacheRow(app, path, row)
-   if not row then return end
-   local cache = contentCache(app)
-   if cache.maxEntries < 1 or cache.maxBytes < 1 then return end
+local function append(cache, entry)
+   entry.prev, entry.next = cache.last, nil
+   if cache.last then cache.last.next = entry else cache.first = entry end
+   cache.last = entry
+end
+
+local function cacheRow(cache, path, row)
+   if cache.maxEntries < 1 or cache.maxBytes < 1 or cache.entries[path] then return end
    local size = rowSize(row)
    if size > cache.maxBytes then return end
-
-   local previous = cache.entries[path]
-   if previous then
-      cache.bytes = cache.bytes - previous.size
-   else
-      cache.count = cache.count + 1
-   end
-   cache.tick = cache.tick + 1
-   cache.entries[path] = { row = row, size = size, used = cache.tick }
+   local entry = { path = path, row = row, size = size }
+   cache.entries[path] = entry
+   append(cache, entry)
+   cache.count = cache.count + 1
    cache.bytes = cache.bytes + size
-
    while cache.count > cache.maxEntries or cache.bytes > cache.maxBytes do
-      local oldestKey, oldest
-      for key, entry in pairs(cache.entries) do
-         if not oldest or entry.used < oldest.used then
-            oldestKey, oldest = key, entry
-         end
-      end
-      if not oldest then break end
-      cache.entries[oldestKey] = nil
+      local oldest = cache.first
+      unlink(cache, oldest)
+      cache.entries[oldest.path] = nil
       cache.count = cache.count - 1
       cache.bytes = cache.bytes - oldest.size
    end
 end
 
 function M.byPath(app, path)
-   local row = cachedRow(app, path)
-   if row then
-      return contentpath.decorate(app, row)
+   local cache = contentCache(app)
+   local entry = cache.entries[path]
+   if entry then
+      if entry ~= cache.last then
+         unlink(cache, entry)
+         append(cache, entry)
+      end
+      return contentpath.copy(entry.row)
    end
 
-   row = db.withRead(app, function(conn)
+   local row = db.withRead(app, function(conn)
       local postPath = contentpath.postStoragePath(app, path)
       local found
       if postPath then
@@ -92,8 +87,12 @@ function M.byPath(app, path)
       end
       return found
    end)
-   cacheRow(app, path, row)
-   return contentpath.decorate(app, row)
+   if not row then return nil end
+   row = contentpath.decorate(app, row)
+   -- Retain the original cache reference across the read. An invalidation
+   -- while waiting on SQLite must not repopulate the new cache with old data.
+   cacheRow(cache, path, row)
+   return contentpath.copy(row)
 end
 
 function M.byId(app, id)

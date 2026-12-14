@@ -1,4 +1,6 @@
 local FastMCP = require "fastmcp.engine"
+-- Mako shares the module cache across mounted applications.
+assert(FastMCP.protocolVersion == "2026-07-28", "Incompatible FastMCP loaded by another application")
 local Http = require "fastmcp.http"
 local db = appreq "db"
 local mcpconfig = appreq "mcpconfig"
@@ -531,7 +533,8 @@ local function registerMenuTools(mcp, app)
          if err then error(err, 2) end
          local parentSql = parentId and tostring(parentId) or "NULL"
          local position = args.position ~= nil and math.floor(args.position) or tonumber(row.position)
-         local hidden = args.hidden ~= nil and args.hidden or tonumber(row.hidden or 0) ~= 0
+         local hidden = args.hidden
+         if hidden == nil then hidden = tonumber(row.hidden or 0) ~= 0 end
          local changed, changeErr = conn:execute("UPDATE menu_items SET label=" .. db.quote(label) ..
             ",url=" .. db.quote(url) .. ",parent_id=" .. parentSql .. ",position=" .. position ..
             ",hidden=" .. (hidden and 1 or 0) .. " WHERE id=" .. tonumber(row.id))
@@ -786,19 +789,9 @@ function M.install(app)
    mcphelp.register(mcp, app, archive, toolError, arrays)
 
    local transport = Http.streamable(mcp, {
-      stateful = true,
-      enableGetStream = true,
-      protocolVersion = "2025-11-25",
-      requireStrictAccept = false,
-      allowNonSseGet = true,
       trustForwardedHeaders = false,
       maxRequestBodyBytes = 5 * 1024 * 1024,
       maxResponseBytes = 6 * 1024 * 1024,
-      maxNotificationBytes = 256 * 1024,
-      maxSessions = 16,
-      maxStreamsPerSession = 2,
-      sessionIdleTimeoutSeconds = 30 * 60,
-      sessionMaxLifetimeSeconds = 8 * 60 * 60,
       authorizeOrigin = function(origin, cmd)
          return authorize(app, origin, cmd)
       end

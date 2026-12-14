@@ -1,3 +1,5 @@
+local transfer = appreq "mcpfiles"
+local jsonResponse = transfer.jsonResponse
 local FastMCP = require "fastmcp.engine"
 local mcpassets = appreq "mcpassets"
 local mcpconfig = appreq "mcpconfig"
@@ -50,7 +52,7 @@ local function ensureDirectory(io, path)
 end
 
 local function readJson(io, path)
-   local text, err = util.readFile(io, path, 64 * 1024)
+   local text, err = transfer.readFile(io, path, 64 * 1024)
    if not text then return nil, err end
    local ok, decoded = pcall(ba.json.decode, text)
    if not ok or type(decoded) ~= "table" then
@@ -176,7 +178,7 @@ local function fileMetadata(io, path, stat, includeDigest)
       executable = not stat.isdir and util.assetClass(path) == "server-executable" or false
    }
    if not stat.isdir and includeDigest ~= false then
-      local digest, size = util.fileDigest(io, path, util.MAX_EXPANDED_BYTES)
+      local digest, size = transfer.fileDigest(io, path, util.MAX_EXPANDED_BYTES)
       if digest then
          result.sha256 = digest
          result.byteLength = size
@@ -273,7 +275,7 @@ function Manager:createDraft(args)
       if sourceInfo then closeIo(sourceInfo.io) end
       return nil, err, "themeDraftCreateFailed"
    end
-   local id = util.ticketId()
+   local id = transfer.ticketId()
    local path = self:_draftPath(id)
    ok, err = self.app.dataIo:mkdir(path)
    if not ok then
@@ -402,10 +404,10 @@ local function getIoFile(io, path)
    local stat = io:stat(normalized)
    if not stat then return nil, "Theme file was not found", "themeFileNotFound" end
    if stat.isdir then return nil, "Theme path is a directory", "themeTypeMismatch" end
-   local item = fileMetadata(io, normalized, stat)
-   if util.isText(normalized) then
+   local item = fileMetadata(io, normalized, stat, not util.isText(normalized))
+   if item.text then
       local content
-      content, err = util.readFile(io, normalized, util.MAX_TEXT_BYTES)
+      content, err, item.sha256, item.byteLength = transfer.readFile(io, normalized, util.MAX_TEXT_BYTES, "both")
       if not content then return nil, err, "themeReadFailed" end
       item.content = content
       item.encoding = "utf-8"
@@ -476,7 +478,7 @@ function Manager:writeDraftText(args)
          closeIo(draft.io)
          return nil, "Theme path conflicts with a directory", "themePathConflict"
       end
-      previousSha = util.fileDigest(draft.io, path, util.MAX_EXPANDED_BYTES)
+      previousSha = transfer.fileDigest(draft.io, path, util.MAX_EXPANDED_BYTES)
       if not args.expectedSha256 then
          closeIo(draft.io)
          return nil, "expectedSha256 is required when replacing a theme file", "themeConflict"
@@ -554,7 +556,7 @@ function Manager:deleteDraftFile(args)
       end
       ok, err = draft.io:rmdir(path)
    else
-      local current = util.fileDigest(draft.io, path, util.MAX_EXPANDED_BYTES)
+      local current = transfer.fileDigest(draft.io, path, util.MAX_EXPANDED_BYTES)
       if not args.expectedSha256 or
          not mcpconfig.secureEqual(current, tostring(args.expectedSha256):lower()) then
          closeIo(draft.io)
@@ -605,26 +607,15 @@ function Manager:_packageIo(sourceIo, name)
          }
       end
    end
-   local tempPath = "FuguHub-theme-package-" .. util.ticketId() .. ".zip"
-   local output, err = self.app.dataIo:open(tempPath, "wb")
-   if not output then return nil, tostring(err) end
-   local hash = ba.crypto.hash"sha256"
-   local info
-   info, err = zipWriter.write(entries, function(chunk)
-      hash(chunk)
-      return output:write(chunk)
-   end, {
+   local tempPath = "FuguHub-theme-package-" .. transfer.ticketId() .. ".zip"
+   local info, err = zipWriter.writeFile(self.app.dataIo, tempPath, entries, {
       compress = true,
       maxEntries = util.MAX_ENTRIES,
       maxDepth = util.MAX_DEPTH,
       maxEntryBytes = util.MAX_ENTRY_BYTES,
       maxArchiveBytes = util.MAX_ARCHIVE_BYTES
    })
-   local closeOk, closeErr = output:close()
-   if not info or closeOk == false then
-      self.app.dataIo:remove(tempPath)
-      return nil, tostring(err or closeErr)
-   end
+   if not info then return nil, err end
    local packageIo
    packageIo, err = ba.mkio(self.app.dataIo, tempPath)
    if not packageIo then
@@ -641,7 +632,7 @@ function Manager:_packageIo(sourceIo, name)
    return {
       tempPath = tempPath,
       size = info.size,
-      sha256 = hash(true, "hex"),
+      sha256 = info.sha256,
       entryCount = info.entryCount,
       expandedBytes = expanded,
       validation = validated
@@ -863,7 +854,8 @@ function Manager:prepareInstalledDownload(args, serverOrigin)
       return nil, "Theme file was not found", "themeFileNotFound"
    end
    local snapshot
-   snapshot, err = self:_snapshotDraftFile({ io = info.io }, path)
+   snapshot, err = transfer.snapshot(self.app.dataIo, info.io, path,
+      "FuguHub-theme-file-", util.MAX_UPLOAD_BYTES)
    closeIo(info.io)
    if not snapshot then return nil, err, "themeDownloadFailed" end
    snapshot.contentType = contentType(path)
@@ -941,7 +933,7 @@ end
 
 function Manager:_newTicket(kind, data)
    self:_cleanupTickets()
-   local id = util.ticketId()
+   local id = transfer.ticketId()
    data.kind = kind
    data.expiresAt = os.time() + TICKET_TTL
    self.tickets[id] = data
@@ -986,7 +978,7 @@ function Manager:prepareDraftUpload(args, serverOrigin)
          closeIo(draft.io)
          return nil, "Theme path conflicts with a directory", "themePathConflict"
       end
-      current = util.fileDigest(draft.io, path, util.MAX_EXPANDED_BYTES)
+      current = transfer.fileDigest(draft.io, path, util.MAX_EXPANDED_BYTES)
       if not args.expectedCurrentSha256 or
          not mcpconfig.secureEqual(current, tostring(args.expectedCurrentSha256):lower()) then
          closeIo(draft.io)
@@ -1027,43 +1019,6 @@ function Manager:prepareDraftUpload(args, serverOrigin)
    }
 end
 
-function Manager:_snapshotDraftFile(draft, path)
-   local source, err = draft.io:open(path, "rb")
-   if not source then return nil, tostring(err) end
-   local tempPath = "FuguHub-theme-file-" .. util.ticketId()
-   local output
-   output, err = self.app.dataIo:open(tempPath, "wb")
-   if not output then source:close() return nil, tostring(err) end
-   local size, hash = 0, ba.crypto.hash"sha256"
-   local ok, failure = pcall(function()
-      while true do
-         local chunk, readErr = source:read(16384)
-         if chunk and #chunk > 0 then
-            size = size + #chunk
-            if size > util.MAX_UPLOAD_BYTES then error("Theme file exceeds download limit") end
-            hash(chunk)
-            local wrote, writeErr = output:write(chunk)
-            if not wrote then error(writeErr) end
-         elseif readErr then error(readErr)
-         else break end
-      end
-      local closeOk, closeErr = output:close()
-      if closeOk == false then error(closeErr) end
-      output = nil
-   end)
-   source:close()
-   if output then pcall(function() output:close() end) end
-   if not ok then
-      self.app.dataIo:remove(tempPath)
-      return nil, tostring(failure)
-   end
-   return {
-      tempPath = tempPath,
-      size = size,
-      sha256 = hash(true, "hex")
-   }
-end
-
 function Manager:prepareDraftDownload(args, serverOrigin)
    local draft, err, code = self:_openDraft(args.draftId)
    if not draft then return nil, err, code end
@@ -1080,7 +1035,8 @@ function Manager:prepareDraftDownload(args, serverOrigin)
       return nil, "Theme file was not found", "themeFileNotFound"
    end
    local snapshot
-   snapshot, err = self:_snapshotDraftFile(draft, path)
+   snapshot, err = transfer.snapshot(self.app.dataIo, draft.io, path,
+      "FuguHub-theme-file-", util.MAX_UPLOAD_BYTES)
    closeIo(draft.io)
    if not snapshot then return nil, err, "themeDownloadFailed" end
    snapshot.contentType = contentType(path)
@@ -1100,36 +1056,6 @@ function Manager:prepareDraftDownload(args, serverOrigin)
    }
 end
 
-function Manager:_saveRequest(request)
-   local declared = tonumber(request:header("Content-Length") or "")
-   if declared and declared > util.MAX_UPLOAD_BYTES then
-      return nil, "Upload exceeds size limit"
-   end
-   local path = "FuguHub-theme-upload-" .. util.ticketId()
-   local file, err = self.app.dataIo:open(path, "wb")
-   if not file then return nil, tostring(err) end
-   local size, hash = 0, ba.crypto.hash"sha256"
-   local ok, failure = pcall(function()
-      for chunk in request:rawrdr() do
-         size = size + #chunk
-         if size > util.MAX_UPLOAD_BYTES then error("Upload exceeds size limit") end
-         hash(chunk)
-         local wrote, writeErr = file:write(chunk)
-         if not wrote then error(writeErr) end
-      end
-      if size == 0 then error("Upload body is empty") end
-      local closeOk, closeErr = file:close()
-      if closeOk == false then error(closeErr) end
-      file = nil
-   end)
-   if file then pcall(function() file:close() end) end
-   if not ok then
-      self.app.dataIo:remove(path)
-      return nil, tostring(failure)
-   end
-   return { path = path, size = size, sha256 = hash(true, "hex") }
-end
-
 function Manager:_installDraftUpload(upload, ticket)
    if upload.size ~= ticket.expectedBytes or
       not mcpconfig.secureEqual(upload.sha256, ticket.sha256) then
@@ -1144,7 +1070,8 @@ function Manager:_installDraftUpload(upload, ticket)
          closeIo(draft.io)
          return nil, "Theme path conflicts with a directory"
       end
-      current = util.fileDigest(draft.io, ticket.path, util.MAX_EXPANDED_BYTES)
+      current, err = transfer.fileDigest(draft.io, ticket.path, util.MAX_EXPANDED_BYTES)
+      if not current then closeIo(draft.io) return nil, err end
    end
    if current ~= ticket.previousSha256 then
       closeIo(draft.io)
@@ -1180,15 +1107,6 @@ function Manager:_installDraftUpload(upload, ticket)
    }
 end
 
-local function jsonResponse(response, status, value)
-   local encoded = ba.json.encode(value)
-   response:setstatus(status)
-   response:setcontenttype("application/json; charset=utf-8")
-   response:setheader("Cache-Control", "no-store")
-   response:setheader("Content-Length", tostring(#encoded))
-   response:send(encoded)
-end
-
 function Manager:handle(request, response, authorized)
    self:_cleanupTickets()
    if not authorized then
@@ -1209,27 +1127,8 @@ function Manager:handle(request, response, authorized)
          self.app.dataIo:remove(ticket.tempPath)
          return jsonResponse(response, 405, { ok = false, error = "Download ticket requires GET" })
       end
-      local file, err = self.app.dataIo:open(ticket.tempPath, "rb")
-      if not file then return jsonResponse(response, 500, { ok = false, error = tostring(err) }) end
-      response:setstatus(200)
-      response:setcontenttype(ticket.contentType)
-      response:setheader("Cache-Control", "no-store")
-      response:setheader("Content-Length", tostring(ticket.size))
-      response:setheader("X-FuguHub-SHA256", ticket.sha256)
-      if ticket.kind == "theme-export" then
-         response:setheader(
-            "Content-Disposition",
-            'attachment; filename="' .. ticket.name .. '.zip"'
-         )
-      end
-      while true do
-         local chunk = file:read(16384)
-         if not chunk or #chunk == 0 then break end
-         response:write(chunk)
-      end
-      file:close()
-      self.app.dataIo:remove(ticket.tempPath)
-      return
+      local filename = ticket.kind == "theme-export" and (ticket.name .. ".zip")
+      return transfer.download(self.app.dataIo, response, ticket, filename)
    end
    if request:method() ~= "POST" then
       return jsonResponse(response, 405, { ok = false, error = "Upload ticket requires POST" })
@@ -1247,7 +1146,7 @@ function Manager:handle(request, response, authorized)
    self.mutationActive = true
    local upload, result, err
    local ok, failure = xpcall(function()
-      upload, err = self:_saveRequest(request)
+      upload, err = transfer.saveRequest(self.app.dataIo, request, util.MAX_UPLOAD_BYTES)
       if upload then result, err = self:_installDraftUpload(upload, ticket) end
    end, function(value)
       return debug.traceback(value, 2)

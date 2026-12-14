@@ -228,13 +228,6 @@ local traceDir = ba.create.tracelogger()
 traceDir:ontrace(function(message)
    local data = tostring(message):gsub("\r\n", "\n"):gsub("\r", "\n")
    app.runtimeTrace.record(data)
-   if app.mcp and app.mcp.transport then
-      app.mcp.transport:notifyAll("notifications/message", {
-         level = "info",
-         logger = "trace",
-         data = data
-      })
-   end
 end)
 
 runtime.install(app)

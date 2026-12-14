@@ -1,14 +1,14 @@
 # Lua FastMCP for the Barracuda App Server
 
-Lua FastMCP is the transport-neutral MCP component framework used by FuguHub
-and LSP-Claw. It can also be embedded in other BAS, Mako Server, and Xedge
-applications. FuguHub packages the implementation in
-`cms/lib/.lua/fastmcp/`; it has no third-party Lua dependency.
+FuguHub packages the Lua FastMCP framework shared with LSP-Claw under
+`cms/lib/.lua/fastmcp/`. Mako loads these modules once per Lua state.
+Each mounted CMS creates its own registry, authorization callback and
+HTTP transport in `cms/.lua/mcpserver.lua`.
 
-Version 0.2.0 implements tools, resources, resource templates, prompts,
-JSON-RPC dispatch, and MCP Streamable HTTP. It intentionally borrows the
-component model and name from Python FastMCP; it is not the Python package and
-does not provide decorators or annotation-based schema inference.
+Version 0.3.0 supports [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28)
+over Streamable HTTP. Each POST carries one independent JSON-RPC message.
+Clients can call a tool directly or use `server/discover` to inspect server
+identity, instructions, capabilities and supported versions.
 
 ## Modules
 
@@ -17,7 +17,7 @@ does not provide decorators or annotation-based schema inference.
 | `fastmcp.engine` | Component registration, authorization, schema boundaries, and MCP capabilities |
 | `fastmcp.schema` | The supported JSON Schema subset, validation, defaults, and request-local copies |
 | `fastmcp.dispatcher` | JSON-RPC method dispatch and MCP result translation |
-| `fastmcp.http` | Compatibility HTTP and stateful Streamable HTTP adapters |
+| `fastmcp.http` | Stateless Streamable HTTP with JSON responses |
 
 ## Creating a Server
 
@@ -25,6 +25,7 @@ Use `FastMCP.create`, following the established constructor convention for
 Barracuda App Server Lua modules:
 
 ```lua
+-- Register the components once when the application loads.
 local FastMCP = require "fastmcp.engine"
 
 local mcp = FastMCP.create {
@@ -37,10 +38,13 @@ local mcp = FastMCP.create {
 }
 ```
 
-Options are `name` (required), `version`, `instructions`, `websiteUrl`,
-`icons`, `meta`, `defaultEnabled`, `authorize`, `onDuplicate`,
-`experimentalCapabilities`, and `strictSchemas`. Duplicate modes are
-`replace`, `ignore`, `warn`, and `error`.
+The required `name` is a string. Optional strings include `title`,
+`version` (defaults to the framework version) and `websiteUrl`.
+`instructions` is a string or a function that takes the request context
+table and returns a string. `icons` is an optional array of icon objects.
+`defaultEnabled` is a boolean that defaults to true. The `authorize`
+callback is described below. The `onDuplicate` string accepts `replace`
+(the default), `ignore`, `warn` or `error`.
 
 `strictSchemas` defaults to `true`. Validation always checks declared values.
 Strict mode additionally rejects unknown object fields when a schema says
@@ -178,98 +182,76 @@ in the HTTP adapter/application and are separate from component authorization.
 
 ## Streamable HTTP
 
-```lua
-local Http = require "fastmcp.http"
+FuguHub routes `<cms-base>/mcp/` to the transport and keeps its binary
+archive, transfer, asset and theme routes separate. The CMS checks the
+request origin and bearer token on each call. A missing token disables the
+endpoint. Browser preflight requires an allowed origin and no credentials.
+The request and response limits are 5 MiB and 6 MiB. Forwarded headers
+are untrusted. The application checks the shared engine protocol version
+at startup. Upgrade all applications that share this Lua module cache
+together and restart Mako.
 
-local transport = Http.streamable(mcp, {
-   stateful = true,
-   enableGetStream = true,
-   protocolVersion = "2025-11-25",
-   authorizeOrigin = authorizeRequest,
-   trustForwardedHeaders = false,
-   maxRequestBodyBytes = 1024 * 1024,
-   maxResponseBytes = 4 * 1024 * 1024,
-   maxNotificationBytes = 256 * 1024,
-   maxSessions = 16,
-   maxStreamsPerSession = 2,
-   sessionIdleTimeoutSeconds = 30 * 60,
-   sessionMaxLifetimeSeconds = 8 * 60 * 60,
-   cleanupIntervalSeconds = 60
-})
+`Http.streamable(mcp, options)` takes a FastMCP instance and an optional
+table. It returns a transport whose `handle(cmd)` method writes the HTTP
+response. Omit any option to use its default.
 
-function app.cmdService(cmd)
-   return transport:handle(cmd)
-end
+| Option | Type and default | Behavior |
+|---|---|---|
+| `authorizeOrigin` | Function, absent by default | Called with the Origin string or nil, the BAS request and a new context table. Return true to allow or false and an optional reason string to deny. Without a callback, requests with Origin are denied and other requests have no credential check. |
+| `trustForwardedHeaders` | Boolean, false | Use forwarded host and scheme only behind a trusted proxy that sanitizes those headers. |
+| `maxRequestBodyBytes` | Positive integer, 1048576 | Reject excessive declared or actual size with HTTP 413. |
+| `maxResponseBytes` | Positive integer, 4194304 | Bound encoded responses. Encoding or size failures return HTTP 500, with a JSON-RPC error if it fits. |
+
+### Sending a request
+
+Use [Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+with `Content-Type: application/json` and `Accept: application/json, text/event-stream`.
+Send a POST for each call. OPTIONS handles browser preflight. Other methods
+return 405. For example, on a local FuguHub instance with a configured token,
+a client can list the tools without any prior calls.
+
+```sh
+# Set MCP_TOKEN to the configured token before calling the local server.
+curl http://localhost/mcp/ \
+  -H "Authorization: Bearer $MCP_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2026-07-28' \
+  -H 'Mcp-Method: tools/list' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
 ```
 
-POST requires `Content-Type: application/json`; parameters such as `charset`
-are accepted. A declared or observed oversized body returns HTTP 413. The
-adapter rejects oversized encoded responses and notifications rather than
-writing or retaining them. Checking a response size necessarily allocates its
-encoded representation first.
+For each request, `MCP-Protocol-Version` and `Mcp-Method` must match the
+version string in `params._meta` and the JSON-RPC method string. Include
+`Mcp-Name` for `tools/call` and `prompts/get` (the `params.name` string)
+and `resources/read` (the `params.uri` string). Use the specification's
+Base64 encoding for header values that cannot be sent as plain ASCII.
+The `io.modelcontextprotocol/clientCapabilities` object is required even
+if empty. `io.modelcontextprotocol/clientInfo` is an optional object with
+string `name` and `version` fields.
 
-An initialize request creates a session and returns `MCP-Session-Id`.
-Subsequent POST, GET-stream, and DELETE requests must carry the ID. Missing IDs
-return 400; unknown, closed, or expired IDs return 404. DELETE closes all
-streams and removes the session. Cleanup runs opportunistically, and
-`cleanupSessions(now)` is available for deterministic tests.
+The dispatcher rejects invalid metadata with `-32602`, mismatched or missing
+headers with `-32020` and unsupported revisions with `-32022`. These return
+HTTP 400. Unknown methods return HTTP 404 and `-32601`. Accepted notifications
+return HTTP 202 with an empty body. Tool execution errors use `isError=true`
+in a completed result.
 
-Tool, resource, and prompt handlers do not receive the transport's internal
-session table. For stateful requests, `ctx.sessionState` provides a narrow
-application-state accessor:
+### Context and results
 
-```lua
-local selected = ctx.sessionState:get("activeLabName")
-local ok, err = ctx.sessionState:set("activeLabName", "router-demo")
-ctx.sessionState:remove("activeLabName")
-```
+The handler's `ctx` table belongs to the request. `ctx.protocolVersion` and
+`ctx.method` are strings. `ctx.jsonrpcId` is a string or integer and
+`ctx.requestId` is its string representation on HTTP. `ctx.meta` contains
+the request metadata table. `ctx.client.capabilities` is a table and
+`ctx.client.info` is an optional table. Treat these client declarations
+as unverified. Use the application's authorization checks for access decisions.
+`ctx.serverOrigin` is an optional advisory URL string derived from the host
+and scheme.
 
-Keys contain 1 to 128 characters. A session may store at most 32 keys. Values
-are limited to strings of at most 1024 bytes, numbers, booleans, or `nil`;
-applications should store identifiers rather than runtime objects or content.
-The values are discarded with the MCP session. Stateless
-requests have `ctx.sessionState == nil`. `ctx.sessionId` remains available for
-correlation, but `ctx.session` is intentionally not exposed.
-
-The default limits are the values shown above. Tests may inject `clock` and
-`sessionIdFactory`. A custom session ID must be unique, visible ASCII, and at
-most 128 bytes. The built-in generator uses BAS cryptographic random bytes and
-URL-safe base64 when available, with a collision-checked compatibility
-fallback. A deployment may inject its own platform-specific factory.
-
-GET streams require `Accept: text/event-stream`. `ctx.stream` provides
-`notify`, `log`, and `progress` helpers. Notifications are bounded by
-`maxNotificationBytes`. SSE replay is not implemented: setting
-`resumable=true` fails during adapter construction, and `Last-Event-ID` is
-rejected. Heartbeats, cancellation, pagination, and list-change notifications
-are not implemented in version 0.2.0.
-
-The engine advertises only implemented capabilities. Component list-change
-flags are false, and logging is not advertised. `logging/setLevel` returns
-method-not-found. `completion/complete` currently returns an empty completion
-set and is not advertised as a capability.
-
-### Proxy-derived URLs
-
-Direct requests derive advisory `serverOrigin` from a validated `Host` header
-and the actual connection scheme reported by `request:issecure()`.
-Forwarded headers are ignored by default. Set `trustForwardedHeaders=true` only
-when the application is behind a trusted proxy that sanitizes `Forwarded`,
-`X-Forwarded-Host`, and `X-Forwarded-Proto`. The derived URL is navigation
-metadata, never an authentication or authorization boundary.
-
-### Compatibility HTTP Adapter
-
-```lua
-Http.handle(mcp, cmd, {
-   maxRequestBodyBytes = 1024 * 1024,
-   maxResponseBytes = 4 * 1024 * 1024,
-   trustForwardedHeaders = false
-})
-```
-
-This stateless adapter remains available. It now enforces JSON content type
-and request/response bounds too. Prefer Streamable HTTP for MCP clients.
+All successful JSON-RPC results carry `resultType="complete"` and the
+`io.modelcontextprotocol/serverInfo` object in `_meta`. Discovery, component
+lists and resource reads include `ttlMs=0` and `cacheScope="private"`.
+The adapter sends a single JSON response and does not advertise subscriptions,
+progress streams, completions or multi-round-trip interactions.
 
 ## Serialization Contract
 
@@ -301,8 +283,8 @@ does not change nonempty-table encoding. `ba.json.null` encodes as JSON null.
 `Dispatcher.jsonEncode(value)` requires a table and returns an encoded string
 on success, or `nil, error` on an encoding failure. A non-table argument is an
 API usage error and raises a Lua error. The dispatcher
-translates encoding failures into JSON-RPC error `-32603`, and the HTTP adapters
-return a bounded HTTP 500 error response when response encoding fails.
+translates encoding failures into JSON-RPC error `-32603`, and the HTTP adapter
+returns a bounded HTTP 500 error response when response encoding fails.
 
 Binary resource content supplied as `blob` is base64 encoded; `blobBase64` is
 passed through. Incoming MCP bodies use `ba.json.decode`, with an adapter check
@@ -310,15 +292,17 @@ that rejects zero or multiple JSON documents in one HTTP request body.
 
 ## Tests
 
-Run the FuguHub integration suite from the repository root:
+Build the deployments from the repository root and run the package tests.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tests/run.ps1
+# Test both CMS editions with separate temporary databases and loopback listeners.
+.\create-deploy.cmd
+.\create-core-deploy.cmd
+python tools/test-mcp.py
 ```
 
-The suite starts isolated FuguHub instances and exercises Streamable HTTP,
-authentication, sessions, discovery, tools, resources, prompts, serialization,
-and the CMS operations built on FastMCP.
+The local `tests/run.ps1` integration suite also exercises the CMS tools,
+resources, prompts, trace buffer, direct transfers and persistence.
 
 ## Relationship to Python FastMCP
 

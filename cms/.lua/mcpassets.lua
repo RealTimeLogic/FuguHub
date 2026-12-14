@@ -1,3 +1,5 @@
+local transfer = appreq "mcpfiles"
+local jsonResponse = transfer.jsonResponse
 local FastMCP = require "fastmcp.engine"
 local db = appreq "db"
 local mcpconfig = appreq "mcpconfig"
@@ -48,9 +50,7 @@ local contentTypes = {
    zip = "application/zip"
 }
 
-local function ticketId()
-   return ba.b64urlencode(ba.rndbs(24))
-end
+local ticketId = transfer.ticketId
 
 local function extension(path)
    return tostring(path):match("%.([%w]+)$") and tostring(path):match("%.([%w]+)$"):lower() or ""
@@ -98,44 +98,7 @@ local function executablePathValid(path)
    return true
 end
 
-local function readFile(io, path, maxBytes)
-   local file, err = io:open(path, "rb")
-   if not file then return nil, tostring(err) end
-   local chunks, size, hash = {}, 0, ba.crypto.hash"sha256"
-   while true do
-      local chunk, readErr = file:read(16384)
-      if chunk and #chunk > 0 then
-         size = size + #chunk
-         if size > maxBytes then file:close() return nil, "Asset exceeds size limit" end
-         hash(chunk)
-         chunks[#chunks + 1] = chunk
-      elseif readErr then
-         file:close()
-         return nil, tostring(readErr)
-      else
-         break
-      end
-   end
-   file:close()
-   return table.concat(chunks), nil, hash(true, "hex"), size
-end
-
-local function fileDigest(io, path, maxBytes)
-   local file, err = io:open(path, "rb")
-   if not file then return nil, tostring(err) end
-   local size, hash = 0, ba.crypto.hash"sha256"
-   while true do
-      local chunk, readErr = file:read(16384)
-      if chunk and #chunk > 0 then
-         size = size + #chunk
-         if size > maxBytes then file:close() return nil, "Asset exceeds size limit" end
-         hash(chunk)
-      elseif readErr then file:close() return nil, tostring(readErr)
-      else break end
-   end
-   file:close()
-   return hash(true, "hex"), size
-end
+local readFile, fileDigest = transfer.readFile, transfer.fileDigest
 
 local function metadata(app, io, path, stat, includeDigest)
    stat = stat or io:stat(path)
@@ -220,7 +183,7 @@ local function atomicInstall(io, path, producer)
    if not output then return nil, tostring(err) end
    local produced, produceErr = pcall(producer, output)
    local closeOk, closeErr = output:close()
-   if not produced or closeOk == false then
+   if not produced or not closeOk then
       pcall(function() io:remove(temp) end)
       return nil, tostring(produceErr or closeErr)
    end
@@ -325,15 +288,6 @@ local function mutationResult(app, path, previousSha, validation)
       restartRequired = path == ".preload" or extension(path) == "lua",
       active = not (path == ".preload" or extension(path) == "lua")
    }
-end
-
-local function jsonResponse(response, status, value)
-   local encoded = ba.json.encode(value)
-   response:setstatus(status)
-   response:setcontenttype("application/json; charset=utf-8")
-   response:setheader("Cache-Control", "no-store")
-   response:setheader("Content-Length", tostring(#encoded))
-   response:send(encoded)
 end
 
 local function le16(data, at)
@@ -547,10 +501,10 @@ function Manager:get(path)
          path = normalized, existingType = "directory"
       }
    end
-   local item = metadata(self.app, self.app.assetsIo, normalized, stat)
-   if isText(normalized) then
+   local item = metadata(self.app, self.app.assetsIo, normalized, stat, not isText(normalized))
+   if item.text then
       local value
-      value, err = readFile(self.app.assetsIo, normalized, MAX_TEXT_BYTES)
+      value, err, item.sha256, item.byteLength = readFile(self.app.assetsIo, normalized, MAX_TEXT_BYTES, "both")
       if not value then return nil, err end
       item.content = value
       item.encoding = "utf-8"
@@ -567,45 +521,44 @@ function Manager:dependencies(path)
       return nil, "Asset was not found: " .. normalized, "assetNotFound", { path = normalized }
    end
    local references, scannedBytes, maxScan = {}, 0, 4 * 1024 * 1024
-   local needles = { normalized, "/" .. normalized }
    local function inspect(sourceType, sourcePath, text)
-      if scannedBytes >= maxScan then return end
-      text = tostring(text or "")
+      local remaining = maxScan - scannedBytes
+      if #text > remaining then text = text:sub(1, remaining) end
       scannedBytes = scannedBytes + #text
-      for _, needle in ipairs(needles) do
-         if text:find(needle, 1, true) then
-            references[#references + 1] = { sourceType = sourceType, source = sourcePath, match = needle }
-            return
-         end
+      if text:find(normalized, 1, true) then
+         references[#references + 1] = { sourceType = sourceType, source = sourcePath, match = normalized }
       end
    end
    db.withRead(self.app, function(conn)
-      for _, row in ipairs(db.rows(conn, "SELECT path,body_html,head_html FROM content")) do
-         inspect("content", row.path, tostring(row.body_html or "") .. "\n" .. tostring(row.head_html or ""))
+      local cursor = assert(conn:execute("SELECT path,body_html,head_html FROM content ORDER BY id"))
+      while scannedBytes < maxScan do
+         local row = cursor:fetch({}, "a")
+         if not row then break end
+         local before = #references
+         inspect("content", row.path, row.body_html)
+         if #references == before then inspect("content", row.path, row.head_html) end
       end
+      cursor:close()
    end)
-   local files = {}
-   local collected, collectErr = collect(self.app.assetsIo, "", true, files, MAX_ENTRIES)
-   if not collected then return nil, collectErr, "assetDependencyScanFailed" end
-   for _, entry in ipairs(files) do
-      if not entry.directory and entry.path ~= normalized and isText(entry.path) and entry.size <= 512 * 1024 then
-         local text, readErr = readFile(self.app.assetsIo, entry.path, 512 * 1024)
-         if not text then return nil, readErr, "assetDependencyScanFailed" end
-         inspect("asset", entry.path, text)
-      end
-   end
-   if self.app.theme and self.app.theme.io then
-      local themeFiles = {}
-      collected, collectErr = collect(self.app.theme.io, "", true, themeFiles, MAX_ENTRIES)
-      if not collected then return nil, collectErr, "assetDependencyScanFailed" end
-      for _, entry in ipairs(themeFiles) do
-         if not entry.directory and isText(entry.path) and entry.size <= 512 * 1024 then
-            local text, readErr = readFile(self.app.theme.io, entry.path, 512 * 1024)
-            if not text then return nil, readErr, "assetDependencyScanFailed" end
-            inspect("theme", entry.path, text)
+   local function scanFiles(io, kind)
+      if not io or scannedBytes >= maxScan then return true end
+      local files = {}
+      local collected, err = collect(io, "", true, files, MAX_ENTRIES)
+      if not collected then return nil, err end
+      for _, entry in ipairs(files) do
+         if scannedBytes >= maxScan then break end
+         if not entry.directory and (kind ~= "asset" or entry.path ~= normalized) and
+            isText(entry.path) and entry.size <= 512 * 1024 then
+            local text, readErr = readFile(io, entry.path, 512 * 1024)
+            if not text then return nil, readErr end
+            inspect(kind, entry.path, text)
          end
       end
+      return true
    end
+   local ok, scanErr = scanFiles(self.app.assetsIo, "asset")
+   if ok then ok, scanErr = scanFiles(self.app.theme and self.app.theme.io, "theme") end
+   if not ok then return nil, scanErr, "assetDependencyScanFailed" end
    return {
       path = normalized,
       references = references,
@@ -634,11 +587,12 @@ function Manager:_writeText(args)
    local previousSha
    if stat then
       if stat.isdir then return nil, "Asset path conflicts with a directory", "assetPathConflict" end
-      previousSha = fileDigest(self.app.assetsIo, path, MAX_EXPANDED_BYTES)
+      previousSha, err = fileDigest(self.app.assetsIo, path, MAX_EXPANDED_BYTES)
+      if not previousSha then return nil, err, "assetReadFailed" end
       if not args.expectedSha256 then
          return nil, "expectedSha256 is required when replacing an asset", "assetConflict"
       end
-      if not mcpconfig.secureEqual(previousSha:lower(), tostring(args.expectedSha256):lower()) then
+      if not mcpconfig.secureEqual(previousSha, tostring(args.expectedSha256):lower()) then
          return nil, "Asset changed after it was read", "assetConflict", { currentSha256 = previousSha }
       end
    elseif args.expectedSha256 then
@@ -788,42 +742,14 @@ function Manager:_newTicket(kind, data)
    return id, data
 end
 
-function Manager:_snapshotAsset(path)
-   local source, err = self.app.assetsIo:open(path, "rb")
-   if not source then return nil, tostring(err) end
-   local id = ticketId()
-   local tempPath = "FuguHub-asset-" .. id
-   local output
-   output, err = self.app.dataIo:open(tempPath, "wb")
-   if not output then source:close() return nil, tostring(err) end
-   local size, hash = 0, ba.crypto.hash"sha256"
-   local ok, result = pcall(function()
-      while true do
-         local chunk, readErr = source:read(16384)
-         if chunk and #chunk > 0 then
-            size = size + #chunk
-            assert(size <= MAX_UPLOAD_BYTES, "Asset exceeds download limit")
-            hash(chunk)
-            assert(output:write(chunk))
-         elseif readErr then error(readErr)
-         else break end
-      end
-      assert(output:close())
-      output = nil
-   end)
-   source:close()
-   if output then pcall(function() output:close() end) end
-   if not ok then self.app.dataIo:remove(tempPath) return nil, tostring(result) end
-   return { tempPath = tempPath, size = size, sha256 = hash(true, "hex") }
-end
-
 function Manager:prepareDownload(args, serverOrigin)
    local path, err = normalizePath(args.path)
    if not path then return nil, err, "invalidAssetPath" end
    local stat = self.app.assetsIo:stat(path)
    if not stat or stat.isdir then return nil, "Asset file was not found", "assetNotFound" end
    local snapshot
-   snapshot, err = self:_snapshotAsset(path)
+   snapshot, err = transfer.snapshot(self.app.dataIo, self.app.assetsIo, path,
+      "FuguHub-asset-", MAX_UPLOAD_BYTES)
    if not snapshot then return nil, err, "assetDownloadFailed" end
    snapshot.path = path
    snapshot.contentType = contentTypes[extension(path)] or "application/octet-stream"
@@ -922,31 +848,19 @@ end
 function Manager:prepareExport(serverOrigin)
    local entries, expanded = self:_collectArchive()
    if not entries then return nil, expanded, "assetsExportFailed" end
-   local id, tempPath = ticketId(), "FuguHub-assets-export-" .. ticketId() .. ".zip"
-   local output, err = self.app.dataIo:open(tempPath, "wb")
-   if not output then return nil, tostring(err), "assetsExportFailed" end
-   local hash = ba.crypto.hash"sha256"
-   local info
-   info, err = zipWriter.write(entries, function(chunk)
-      hash(chunk)
-      return output:write(chunk)
-   end, {
+   local tempPath = "FuguHub-assets-export-" .. ticketId() .. ".zip"
+   local info, err = zipWriter.writeFile(self.app.dataIo, tempPath, entries, {
       compress = true,
       maxEntries = MAX_ENTRIES,
       maxDepth = MAX_DEPTH,
       maxEntryBytes = MAX_ENTRY_BYTES,
       maxArchiveBytes = MAX_ARCHIVE_BYTES
    })
-   local closeOk, closeErr = output:close()
-   if not info or closeOk == false then
-      self.app.dataIo:remove(tempPath)
-      return nil, tostring(err or closeErr), "assetsExportFailed"
-   end
-   local ticket
-   id, ticket = self:_newTicket("assets-export", {
+   if not info then return nil, err, "assetsExportFailed" end
+   local id, ticket = self:_newTicket("assets-export", {
       tempPath = tempPath,
       size = info.size,
-      sha256 = hash(true, "hex"),
+      sha256 = info.sha256,
       contentType = "application/zip"
    })
    return {
@@ -1017,8 +931,7 @@ local function normalizePublicPath(app, value)
    if path == "" or #path > 2048 or path:sub(1, 1) ~= "/" or
       path:find("[%z\1-\31\127]") or path:find("\\", 1, true) or
       path:find("?", 1, true) or path:find("#", 1, true) or
-      path:find("//", 1, true) or path:lower():find("%%2e", 1, true) or
-      path:lower():find("%%5c", 1, true) then
+      path:find("//", 1, true) or path:find("%%2[eEfF]") or path:find("%%5[cC]") then
       return nil, "Public path must be a safe absolute path without a query or fragment"
    end
    for segment in path:gmatch("[^/]+") do
@@ -1126,29 +1039,6 @@ function Manager:testPublicPath(args, serverOrigin)
       end
    end
    return result
-end
-
-function Manager:_saveRequest(request, maxBytes)
-   local declared = tonumber(request:header("Content-Length") or "")
-   if declared and declared > maxBytes then return nil, "Upload exceeds size limit" end
-   local path = "FuguHub-upload-" .. ticketId()
-   local file, err = self.app.dataIo:open(path, "wb")
-   if not file then return nil, tostring(err) end
-   local size, hash = 0, ba.crypto.hash"sha256"
-   local ok, result = pcall(function()
-      for chunk in request:rawrdr() do
-         size = size + #chunk
-         assert(size <= maxBytes, "Upload exceeds size limit")
-         hash(chunk)
-         assert(file:write(chunk))
-      end
-      assert(size > 0, "Upload body is empty")
-      assert(file:close())
-      file = nil
-   end)
-   if file then pcall(function() file:close() end) end
-   if not ok then self.app.dataIo:remove(path) return nil, tostring(result) end
-   return { path = path, size = size, sha256 = hash(true, "hex") }
 end
 
 function Manager:_installUploadedAssetUnlocked(upload, ticket)
@@ -1271,24 +1161,8 @@ function Manager:handle(request, response, authorized)
          if ticket.tempPath then self.app.dataIo:remove(ticket.tempPath) end
          return jsonResponse(response, 405, { ok = false, error = "Download ticket requires GET" })
       end
-      local file, err = self.app.dataIo:open(ticket.tempPath, "rb")
-      if not file then return jsonResponse(response, 500, { ok = false, error = tostring(err) }) end
-      response:setstatus(200)
-      response:setcontenttype(ticket.contentType)
-      response:setheader("Cache-Control", "no-store")
-      response:setheader("Content-Length", tostring(ticket.size))
-      response:setheader("X-FuguHub-SHA256", ticket.sha256)
-      if ticket.kind == "assets-export" then
-         response:setheader("Content-Disposition", 'attachment; filename="assets.zip"')
-      end
-      while true do
-         local chunk = file:read(16384)
-         if not chunk or #chunk == 0 then break end
-         response:write(chunk)
-      end
-      file:close()
-      self.app.dataIo:remove(ticket.tempPath)
-      return
+      local filename = ticket.kind == "assets-export" and "assets.zip"
+      return transfer.download(self.app.dataIo, response, ticket, filename)
    end
    if request:method() ~= "POST" then return jsonResponse(response, 405, { ok = false, error = "Upload ticket requires POST" }) end
    local receivedType = tostring(request:header("Content-Type") or ""):lower():gsub("%s*;.*$", "")
@@ -1301,7 +1175,7 @@ function Manager:handle(request, response, authorized)
    end
    local upload, result, err
    local ok, failure = xpcall(function()
-      upload, err = self:_saveRequest(request,
+      upload, err = transfer.saveRequest(self.app.dataIo, request,
          ticket.kind == "assets-import" and MAX_ARCHIVE_BYTES or MAX_UPLOAD_BYTES)
       if upload then
          if ticket.kind == "assets-import" then result, err = self:_installAssetsZip(upload, ticket)
@@ -1572,13 +1446,10 @@ M.fileutil = {
    MAX_ENTRY_BYTES = MAX_ENTRY_BYTES,
    MAX_ENTRIES = MAX_ENTRIES,
    MAX_DEPTH = MAX_DEPTH,
-   ticketId = ticketId,
    extension = extension,
    assetClass = assetClass,
    isText = isText,
    normalizePath = normalizePath,
-   readFile = readFile,
-   fileDigest = fileDigest,
    collect = collect,
    ensureParents = ensureParents,
    atomicInstall = atomicInstall,

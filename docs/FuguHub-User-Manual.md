@@ -442,14 +442,16 @@ Configure the client with:
 
 | Client setting | Value |
 | --- | --- |
-| Transport | Streamable HTTP |
+| Transport | Streamable HTTP, MCP 2026-07-28 |
 | URL | The exact `/mcp/` URL shown in the admin page, including its trailing slash |
 | Authentication | `Authorization: Bearer <your-token>` |
 
 The `localhost` addresses above are for a client on the same computer as
 FuguHub. For remote access, use the site's HTTPS address.
 
-For a connection check with MCP Inspector, select Streamable HTTP, enter the
+Use a client that supports MCP 2026-07-28 and sends the bearer token on each
+request. It can call tools immediately or use `server/discover` first.
+For a connection check with a compatible MCP Inspector, select Streamable HTTP, enter the
 endpoint, and add the bearer token in the Authorization header. Local Inspector
 origins are accepted for testing.
 

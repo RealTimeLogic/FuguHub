@@ -231,7 +231,7 @@ create page-local `SMQ.Client` instances.
 
 Do not rely on a full-document theme condition to load a page-specific script
 or stylesheet. A user can enter the page through an HTMX fragment, in which
-case `layout.lsp` and the document head are not rerendered. MCP API `0.7.0`
+case `layout.lsp` and the document head are not rerendered. MCP API `0.8.0`
 does not expose automatic per-content browser dependencies; report that
 limitation instead of coupling application code to one theme.
 

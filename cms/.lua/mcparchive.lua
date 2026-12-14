@@ -1,3 +1,5 @@
+local transfer = appreq "mcpfiles"
+local jsonResponse = transfer.jsonResponse
 local db = appreq "db"
 local content = appreq "mcpcontent"
 local mcpconfig = appreq "mcpconfig"
@@ -16,45 +18,10 @@ local MAX_ITEMS = 100
 local MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
 local MAX_MANIFEST_BYTES = 6 * 1024 * 1024
 
-local function ticketId()
-   return ba.b64urlencode(ba.rndbs(24))
-end
+local ticketId = transfer.ticketId
 
 local function removeFile(io, path)
    if io and path then pcall(function() io:remove(path) end) end
-end
-
-local function readFile(io, path, maxBytes)
-   local file, err = io:open(path, "rb")
-   if not file then return nil, tostring(err) end
-   local chunks, size = {}, 0
-   while true do
-      local chunk, readErr = file:read(16384)
-      if chunk and #chunk > 0 then
-         size = size + #chunk
-         if size > maxBytes then
-            file:close()
-            return nil, "file exceeds size limit"
-         end
-         chunks[#chunks + 1] = chunk
-      elseif readErr then
-         file:close()
-         return nil, tostring(readErr)
-      else
-         break
-      end
-   end
-   file:close()
-   return table.concat(chunks)
-end
-
-local function jsonResponse(response, status, value)
-   local encoded = ba.json.encode(value)
-   response:setstatus(status)
-   response:setcontenttype("application/json; charset=utf-8")
-   response:setheader("Cache-Control", "no-store")
-   response:setheader("Content-Length", tostring(#encoded))
-   response:send(encoded)
 end
 
 local function validIpv4(host)
@@ -130,45 +97,18 @@ local function parseTransferUrl(url)
 end
 
 local function selectionRows(app, args)
-   local ids, paths, seen = args.ids or {}, args.paths or {}, {}
+   local ids, paths = args.ids or {}, args.paths or {}
    if #ids + #paths == 0 then return nil, "Select at least one content id or path" end
    if #ids + #paths > MAX_ITEMS then return nil, "At most " .. MAX_ITEMS .. " content items may be transferred" end
-   local out, missing = {}, {}
-   for _, id in ipairs(ids) do
-      id = tonumber(id)
-      if not id or id % 1 ~= 0 or id < 1 then return nil, "Content ids must be positive integers" end
-      if not seen["id:" .. id] then
-         seen["id:" .. id] = true
-         local item = content.get(app, { id = id })
-         if item then
-            seen["content:" .. item.id] = true
-            out[#out + 1] = item
-         else
-            missing[#missing + 1] = "id:" .. id
-         end
-      end
+   local result, err = content.getBatch(app, {
+      ids = ids, paths = paths, includeBody = true, includeTerms = true
+   })
+   if not result then return nil, err end
+   if result.missing > 0 then
+      table.sort(result.missingSelectors)
+      return nil, "Selected content was not found: " .. table.concat(result.missingSelectors, ", ")
    end
-   for _, value in ipairs(paths) do
-      local path, err = validation.path(value)
-      if not path then return nil, err end
-      if not seen["path:" .. path] then
-         seen["path:" .. path] = true
-         local item, itemErr = content.get(app, { path = path })
-         if itemErr then return nil, itemErr end
-         if item then
-            if not seen["content:" .. item.id] then
-               seen["content:" .. item.id] = true
-               out[#out + 1] = item
-            end
-         else
-            missing[#missing + 1] = "path:" .. path
-         end
-      end
-   end
-   if #missing > 0 then
-      table.sort(missing)
-      return nil, "Selected content was not found: " .. table.concat(missing, ", ")
-   end
+   local out = result.items
    table.sort(out, function(a, b)
       if a.type == b.type then return a.path < b.path end
       return a.type < b.type
@@ -193,7 +133,7 @@ function Archive:_cleanup()
    local now = os.time()
    for id, ticket in pairs(self.tickets) do
       if ticket.expiresAt <= now then
-         removeFile(self.dataIo, ticket.path)
+         removeFile(self.dataIo, ticket.tempPath)
          self.tickets[id] = nil
       end
    end
@@ -211,16 +151,9 @@ function Archive:_writeArchive(items)
    if #manifestText > MAX_MANIFEST_BYTES then return nil, "Content archive manifest exceeds size limit" end
    local id = ticketId()
    local path = "FuguHub-export-" .. id .. ".zip"
-   local output, err = self.dataIo:open(path, "wb")
-   if not output then return nil, tostring(err) end
-   local hash = ba.crypto.hash"sha256"
-   local info
-   info, err = zipWriter.write({
+   local info, err = zipWriter.writeFile(self.dataIo, path, {
       { path = MANIFEST_NAME, content = manifestText, mtime = createdAt }
-   }, function(chunk)
-      hash(chunk)
-      return output:write(chunk)
-   end, {
+   }, {
       compress = true,
       maxEntries = 1,
       maxDepth = 1,
@@ -228,16 +161,13 @@ function Archive:_writeArchive(items)
       maxArchiveBytes = MAX_ARCHIVE_BYTES,
       mtime = createdAt
    })
-   local closeOk, closeErr = output:close()
-   if not info or closeOk == false then
-      removeFile(self.dataIo, path)
-      return nil, tostring(err or closeErr)
-   end
+   if not info then return nil, err end
    return {
       id = id,
-      path = path,
+      tempPath = path,
+      contentType = "application/zip",
       size = info.size,
-      sha256 = hash(true, "hex"),
+      sha256 = info.sha256,
       items = summaries(items)
    }
 end
@@ -285,30 +215,6 @@ function Archive:prepareTransfer(app, args, serverOrigin)
    }
 end
 
-function Archive:_stream(ticket, response, transfer)
-   local file, err = self.dataIo:open(ticket.path, "rb")
-   if not file then return nil, tostring(err) end
-   response:setstatus(200)
-   response:setcontenttype("application/zip")
-   response:setheader("Cache-Control", "no-store")
-   response:setheader("Content-Length", tostring(ticket.size))
-   response:setheader("X-FuguHub-SHA256", ticket.sha256)
-   if not transfer then
-      response:setheader("Content-Disposition", 'attachment; filename="fuguhub-content.zip"')
-   end
-   local ok, streamErr = pcall(function()
-      while true do
-         local chunk = file:read(16384)
-         if not chunk or #chunk == 0 then break end
-         response:write(chunk)
-      end
-   end)
-   file:close()
-   removeFile(self.dataIo, ticket.path)
-   if not ok then return nil, tostring(streamErr) end
-   return true
-end
-
 function Archive:handleArchive(request, response, authorized)
    self:_cleanup()
    if not authorized then return jsonResponse(response, 401, { ok = false, error = "Unauthorized" }) end
@@ -319,11 +225,10 @@ function Archive:handleArchive(request, response, authorized)
    end
    self.tickets[id] = nil
    if request:method() ~= "GET" then
-      removeFile(self.dataIo, ticket.path)
+      removeFile(self.dataIo, ticket.tempPath)
       return jsonResponse(response, 405, { ok = false, error = "Archive ticket requires GET" })
    end
-   local ok, err = self:_stream(ticket, response, false)
-   if not ok then error(err, 2) end
+   return transfer.download(self.dataIo, response, ticket, "fuguhub-content.zip")
 end
 
 function Archive:handleTransfer(request, response)
@@ -350,11 +255,10 @@ function Archive:handleTransfer(request, response)
    end
    self.tickets[foundId] = nil
    if request:method() ~= "GET" then
-      removeFile(self.dataIo, ticket.path)
+      removeFile(self.dataIo, ticket.tempPath)
       return jsonResponse(response, 405, { ok = false, error = "Transfer ticket requires GET" })
    end
-   local ok, err = self:_stream(ticket, response, true)
-   if not ok then error(err, 2) end
+   return transfer.download(self.dataIo, response, ticket)
 end
 
 local function descriptorItems(args)
@@ -380,7 +284,7 @@ local function descriptorItems(args)
    return out
 end
 
-local function conflictPlan(app, items, decisions)
+local function conflictPlan(conn, items, decisions)
    local decisionByPath = {}
    for _, decision in ipairs(decisions or {}) do
       if type(decision) ~= "table" then return nil, "Each conflict decision must be an object" end
@@ -402,7 +306,7 @@ local function conflictPlan(app, items, decisions)
    for _, item in ipairs(items) do reserved[contentpath.key(item.type, item.path)] = true end
    for _, item in ipairs(items) do
       local key = contentpath.key(item.type, item.path)
-      local existing = db.readOne(app, "SELECT id,title,type,status,updated_at FROM content WHERE type=" ..
+      local existing = db.one(conn, "SELECT id,title,type,status,updated_at FROM content WHERE type=" ..
          db.quote(item.type) .. " AND path=" .. db.quote(item.path))
       if existing then
          local decision = decisionByPath[key]
@@ -426,7 +330,7 @@ local function conflictPlan(app, items, decisions)
             local newPath, err = validation.path(decision.newPath)
             if not newPath then return nil, "New draft path for " .. item.path .. ": " .. tostring(err) end
             local newKey = contentpath.key(item.type, newPath)
-            if reserved[newKey] or db.readOne(app, "SELECT id FROM content WHERE type=" ..
+            if reserved[newKey] or db.one(conn, "SELECT id FROM content WHERE type=" ..
                db.quote(item.type) .. " AND path=" .. db.quote(newPath)) then
                return nil, "New draft path already exists or is reserved: " .. newPath
             end
@@ -508,8 +412,9 @@ function Archive:_fetch(parsed, args)
          failureCode = "transferDigestMismatch"
          error("Downloaded archive digest mismatch")
       end
-      output:close()
+      local closed, closeErr = output:close()
       output = nil
+      if not closed then error(closeErr or "Closing downloaded archive failed") end
       return { path = path, size = total, sha256 = digest }
    end)
    if output then pcall(function() output:close() end) end
@@ -537,7 +442,7 @@ function Archive:_readManifest(path, descriptor)
       if count ~= 1 then error("Archive must contain exactly one manifest") end
       local stat = zipIo:stat(MANIFEST_NAME)
       if not stat or tonumber(stat.size or 0) > MAX_MANIFEST_BYTES then error("Archive manifest exceeds size limit") end
-      local text, readErr = readFile(zipIo, MANIFEST_NAME, MAX_MANIFEST_BYTES)
+      local text, readErr = transfer.readFile(zipIo, MANIFEST_NAME, MAX_MANIFEST_BYTES)
       if not text then error(readErr) end
       local manifest = ba.json.decode(text)
       if type(manifest) ~= "table" or manifest.format ~= FORMAT_NAME or manifest.version ~= FORMAT_VERSION or
@@ -585,7 +490,9 @@ function Archive:importTransfer(app, args)
    local items
    items, err = descriptorItems(args)
    if not items then return nil, err, "invalidTransferDescriptor" end
-   local plan, planErr, planCode, planData = conflictPlan(app, items, args.decisions)
+   local plan, planErr, planCode, planData = db.withRead(app, function(conn)
+      return conflictPlan(conn, items, args.decisions)
+   end)
    if not plan then return nil, planErr, planCode or "invalidConflictDecision", planData end
 
    local upload, fetchErr, fetchCode = self:_fetch(parsed, args)
@@ -606,7 +513,7 @@ end
 
 function Archive:close()
    for id, ticket in pairs(self.tickets) do
-      removeFile(self.dataIo, ticket.path)
+      removeFile(self.dataIo, ticket.tempPath)
       self.tickets[id] = nil
    end
 end

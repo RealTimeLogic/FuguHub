@@ -1,41 +1,11 @@
 -- Emits bounded classic ZIP32 archives using method 0 (stored) or method 8 (DEFLATE).
 local M={}
 
-local function makeBitOps()
-   local native=load([[
-return {
-  bxor=function(a,b) return (a ~ b) & 0xffffffff end,
-  rshift=function(a,n) return (a >> n) & 0xffffffff end
-}
-]])
-   if native then
-      local ok,ops=pcall(native)
-      if ok and ops then return ops end
-   end
-   if bit32 and bit32.bxor and bit32.rshift then return bit32 end
-   if bit and bit.bxor and bit.rshift then return bit end
-   local function bxor(a,b)
-      local result,bitValue=0,1
-      a,b=a%0x100000000,b%0x100000000
-      for _=1,32 do
-         if a%2 ~= b%2 then result=result+bitValue end
-         a,b=math.floor(a/2),math.floor(b/2)
-         bitValue=bitValue*2
-      end
-      return result
-   end
-   return {bxor=bxor,rshift=function(a,n) return math.floor((a%0x100000000)/(2^n)) end}
-end
-
-local bit=makeBitOps()
 local function u16(value)
-   value=value%0x10000
-   return string.char(value%0x100,math.floor(value/0x100)%0x100)
+   return string.pack("<I2", value)
 end
 local function u32(value)
-   value=value%0x100000000
-   return string.char(value%0x100,math.floor(value/0x100)%0x100,
-      math.floor(value/0x10000)%0x100,math.floor(value/0x1000000)%0x100)
+   return string.pack("<I4", value)
 end
 
 local function dosDateTime(mtime,fallback)
@@ -65,7 +35,7 @@ local function buildCrcTable()
    for index=0,255 do
       local crc=index
       for _=1,8 do
-         crc=crc%2 == 1 and bit.bxor(bit.rshift(crc,1),0xEDB88320) or bit.rshift(crc,1)
+         crc=(crc >> 1) ~ ((crc & 1) == 1 and 0xEDB88320 or 0)
       end
       table32[index]=crc
    end
@@ -74,15 +44,15 @@ end
 
 local function crcUpdate(crc,data)
    crcTable=crcTable or buildCrcTable()
+   local byte=string.byte
    for index=1,#data do
-      local byte=string.byte(data,index)
-      crc=bit.bxor(bit.rshift(crc,8),crcTable[bit.bxor(crc,byte)%256])
+      crc=(crc >> 8) ~ crcTable[(crc ~ byte(data,index)) & 255]
    end
    return crc
 end
 
 local function crc32(data)
-   return bit.bxor(crcUpdate(0xFFFFFFFF,data),0xFFFFFFFF)%0x100000000
+   return crcUpdate(0xFFFFFFFF,data) ~ 0xFFFFFFFF
 end
 
 local function normalizedPath(path,directory)
@@ -90,7 +60,7 @@ local function normalizedPath(path,directory)
    assert(not path:find("%z"),"ZIP entry path must not contain NUL bytes")
    assert(not path:match("^/"),"ZIP entry path must be relative")
    assert(not path:match("^[A-Za-z]:"),"ZIP entry path must not contain a drive prefix")
-   assert(not path:match("^//"),"ZIP entry path must not contain a UNC prefix")
+   assert(not path:find("//",1,true),"ZIP entry path must not contain an empty segment")
    directory=directory == true or path:sub(-1) == "/"
    path=path:gsub("/+$","")
    assert(path ~= "","ZIP entry path is required")
@@ -98,7 +68,6 @@ local function normalizedPath(path,directory)
    for part in path:gmatch("[^/]+") do
       assert(part ~= "..","ZIP entry path must not contain a parent segment")
       assert(part ~= ".","ZIP entry path must not contain a current-directory segment")
-      assert(part ~= "","ZIP entry path must not contain an empty segment")
       depth=depth+1
    end
    return path,directory,depth
@@ -168,7 +137,7 @@ local function measure(entry,maxEntryBytes,maxCompressionBytes)
       assert(size <= maxEntryBytes,"ZIP entry exceeds size limit: "..entry.path)
       crc=crcUpdate(crc,chunk)
    end)
-   return bit.bxor(crc,0xFFFFFFFF)%0x100000000,size,chunks
+   return crc ~ 0xFFFFFFFF,size,chunks
 end
 
 local function writeInternal(files,output,options)
@@ -191,7 +160,7 @@ local function writeInternal(files,output,options)
       total=total+#data
       assert(total <= maxArchiveBytes,"ZIP archive exceeds size limit of "..maxArchiveBytes.." bytes")
       local ok,err=output(data)
-      assert(ok ~= false,"ZIP output failed: "..tostring(err))
+      if not ok then error("ZIP output failed: "..tostring(err),0) end
    end
 
    local entries=sortedEntries(files,options)
@@ -215,11 +184,12 @@ local function writeInternal(files,output,options)
             method,compressedSize,compressedData=8,#candidate,candidate
          end
       end
+      local flags=name:find("[\128-\255]") and 0x800 or 0
       local dosTime,dosDate=dosDateTime(entry.mtime,defaultMtime)
       assert(size < 0x100000000 and compressedSize < 0x100000000 and
          offset < 0x100000000,"ZIP32 size or offset limit exceeded")
       local header=table.concat({
-         u32(0x04034B50),u16(20),u16(0),u16(method),u16(dosTime),u16(dosDate),
+         u32(0x04034B50),u16(20),u16(flags),u16(method),u16(dosTime),u16(dosDate),
          u32(crc),u32(compressedSize),u32(size),u16(#name),u16(0),name
       })
       emit(header)
@@ -237,12 +207,12 @@ local function writeInternal(files,output,options)
             emittedSize=emittedSize+#chunk
             emit(chunk)
          end)
-         emittedCrc=bit.bxor(emittedCrc,0xFFFFFFFF)%0x100000000
+         emittedCrc=emittedCrc ~ 0xFFFFFFFF
          assert(emittedSize == size and emittedCrc == crc,"ZIP entry changed between reads: "..name)
          storedCount=storedCount+1
       end
       central[#central+1]=table.concat({
-         u32(0x02014B50),u16(20),u16(20),u16(0),u16(method),u16(dosTime),u16(dosDate),
+         u32(0x02014B50),u16(20),u16(20),u16(flags),u16(method),u16(dosTime),u16(dosDate),
          u32(crc),u32(compressedSize),u32(size),u16(#name),u16(0),u16(0),u16(0),u16(0),
          u32(entry.directory and 0x10 or 0),u32(offset),name
       })
@@ -269,6 +239,24 @@ function M.write(files,output,options)
    local ok,result=pcall(writeInternal,files,output,options)
    if ok then return result end
    return nil,tostring(result)
+end
+
+-- All three export paths stage a private ZIP before issuing a download ticket.
+function M.writeFile(io, path, files, options)
+   local hash = ba.crypto.hash"sha256"
+   local output, err = io:open(path, "wb")
+   if not output then return nil, tostring(err) end
+   local info, writeErr = M.write(files, function(chunk)
+      hash(chunk)
+      return output:write(chunk)
+   end, options)
+   local closed, closeErr = output:close()
+   if not info or not closed then
+      io:remove(path)
+      return nil, tostring(writeErr or closeErr)
+   end
+   info.sha256 = hash(true, "hex")
+   return info
 end
 
 function M.encode(files,options)

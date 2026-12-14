@@ -9,18 +9,7 @@ local function randomToken()
    end))
 end
 
-local function constantTimeEqual(a, b)
-   a = tostring(a or "")
-   b = tostring(b or "")
-   if #a ~= #b then return false end
-   local diff = 0
-   for i = 1, #a do
-      if a:byte(i) ~= b:byte(i) then
-         diff = diff + 1
-      end
-   end
-   return diff == 0
-end
+local secureEqual = (appreq "validation").secureEqual
 
 function M.token(_ENV)
    local session = _ENV.request:session(true)
@@ -37,7 +26,7 @@ end
 
 function M.validate(_ENV, data)
    local session = _ENV.request:session()
-   return session and constantTimeEqual(session[TOKEN_KEY], data and data._csrf)
+   return session and secureEqual(session[TOKEN_KEY], data and data._csrf)
 end
 
 return M

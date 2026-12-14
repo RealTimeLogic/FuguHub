@@ -16,40 +16,9 @@ local NON_FILE_ROLES = {
    ["mailer-user"] = true
 }
 
-local function trim(value)
-   return tostring(value or ""):gsub("^%s+", ""):gsub("%s+$", "")
-end
-
-local function quote(value)
-   return luasql.quotestr(tostring(value or ""))
-end
-
-local function execute(conn, sql)
-   local result, err = conn:execute(sql)
-   if result == nil then error(tostring(err or "SQL execution failed"), 2) end
-   if type(result) == "userdata" and result.close then result:close() end
-   return result
-end
-
-local function rows(ctx, sql)
-   local env, conn = ctx.db.openRead()
-   local ok, result = pcall(function()
-      local cursor, err = conn:execute(sql)
-      if not cursor then error(tostring(err or "SQL query failed"), 2) end
-      local values = {}
-      while true do
-         local row = cursor:fetch({}, "a")
-         if not row then break end
-         values[#values + 1] = row
-      end
-      cursor:close()
-      return values
-   end)
-   conn:close()
-   env:close()
-   if not ok then error(result, 2) end
-   return result
-end
+local db = app.appreq "db"
+local trim = (app.appreq "validation").trim
+local quote, execute, rows = db.quote, db.execute, db.readRows
 
 local function tableExists(conn, name)
    local cursor, err = conn:execute(
@@ -137,8 +106,7 @@ local function normalizePath(value)
       error("File Services paths must use forward slashes, not backslashes", 3)
    end
    if value:find("%z") then error("File Services paths cannot contain NUL bytes", 3) end
-   if value:lower():find("%%2f", 1, true) or
-      value:lower():find("%%5c", 1, true) then
+   if value:find("%%2[fF]") or value:find("%%5[cC]") then
       error("File Services paths cannot contain encoded path separators", 3)
    end
    for segment in value:gmatch("[^/]+") do
